@@ -1,0 +1,28 @@
+diff --git a/sql/migrations/004_rename_days.sql b/sql/migrations/004_rename_days.sql
+--- /dev/null
++++ b/sql/migrations/004_rename_days.sql
+@@ -0,0 +1,2 @@
++-- 교육용 더미 데이터입니다. leave_requests.days 를 leave_days 로 바꾼다(열 의미를 분명히 하기 위함).
++ALTER TABLE leave_requests RENAME COLUMN days TO leave_days;
+diff --git a/sql/queries/employee_leaves.sql b/sql/queries/employee_leaves.sql
+--- a/sql/queries/employee_leaves.sql
++++ b/sql/queries/employee_leaves.sql
+@@ -1,5 +1,5 @@
+ -- 교육용 더미 데이터입니다. 직원 한 명의 신청 목록(최근 시작일 순).
+-SELECT request_id, employee_id, leave_type, start_date, end_date, half_day, days, status
++SELECT request_id, employee_id, leave_type, start_date, end_date, half_day, leave_days, status
+ FROM leave_requests
+ WHERE employee_id = :employee_id
+ ORDER BY start_date DESC
+diff --git a/sql/schema.sql b/sql/schema.sql
+--- a/sql/schema.sql
++++ b/sql/schema.sql
+@@ -25,7 +25,7 @@
+     start_date  TEXT NOT NULL,
+     end_date    TEXT NOT NULL,
+     half_day    INTEGER NOT NULL DEFAULT 0,
+-    days        REAL NOT NULL,
++    leave_days  REAL NOT NULL,
+     status      TEXT NOT NULL DEFAULT 'PENDING',
+     reason      TEXT,
+     created_at  TEXT NOT NULL

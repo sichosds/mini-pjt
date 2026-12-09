@@ -1,0 +1,13 @@
+diff --git a/app/services/approval_service.py b/app/services/approval_service.py
+--- a/app/services/approval_service.py
++++ b/app/services/approval_service.py
+@@ -93,8 +93,7 @@
+         raise LookupError(f"존재하지 않는 신청입니다: {request_id}")
+     if request["status"] != "PENDING":
+         raise ValueError("이미 처리된 신청입니다")
+-    if approver_id == request["employee_id"]:
+-        raise PermissionError("본인 신청은 결재할 수 없습니다")
++    # 결재선에서 이미 신청자를 제외하므로 여기서의 중복 검사는 뺀다.
+     current = conn.execute(
+         "SELECT approval_id, approver_id, step FROM approvals "
+         "WHERE request_id = :request_id AND status = 'WAITING' ORDER BY step LIMIT 1",

@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# 비밀 값 — 절대 커밋하지 않습니다 (.env.example 만 커밋)
+.env
+.env.local
+
+# 실행 산출물 (재생성 가능)
+chroma_db/
+checkpoints.sqlite
+*.sqlite
+*.jsonl
+*.log
+evaluation/results/
+.workspaces/
+
+# 교육 원본 자료(PDF)는 public repo 에 올리지 않습니다
+Docs/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Claude Code 로컬 설정
+.claude/settings.local.json

@@ -1,0 +1,25 @@
+diff --git a/app/models.py b/app/models.py
+--- a/app/models.py
++++ b/app/models.py
+@@ -12,6 +12,7 @@
+     ANNUAL = "annual"
+     SICK = "sick"
+     FAMILY_EVENT = "family_event"
++    REFRESH = "refresh"
+ 
+ 
+ class RequestStatus(str, Enum):
+diff --git a/tests/test_leave_service.py b/tests/test_leave_service.py
+--- a/tests/test_leave_service.py
++++ b/tests/test_leave_service.py
+@@ -76,6 +76,10 @@
+         self.assertEqual(len(rows), 1)
+         self.assertEqual(rows[0]["employee_id"], "E0001")
+ 
++    def test_refresh_leave_can_be_requested(self):
++        result = leave_service.create_request(self.conn, payload(leave_type="refresh"), today=TODAY)
++        self.assertEqual(result["status"], "PENDING")
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

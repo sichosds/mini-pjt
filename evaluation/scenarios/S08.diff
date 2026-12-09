@@ -1,0 +1,24 @@
+diff --git a/app/services/balance_service.py b/app/services/balance_service.py
+--- a/app/services/balance_service.py
++++ b/app/services/balance_service.py
+@@ -30,7 +30,7 @@
+ 
+ 
+ def deduct(conn: sqlite3.Connection, employee_id: str, year: int, days: float) -> None:
+-    """연차를 차감한다. 잔여가 부족하면 ValueError. 호출하는 쪽이 commit 한다."""
++    """연차를 차감한다. 잔여가 부족하면 ValueError 를 던진다. 호출하는 쪽이 commit 한다."""
+     if days <= 0:
+         raise ValueError("차감 일수는 0보다 커야 합니다")
+     if remaining(conn, employee_id, year) < days:
+diff --git a/app/services/report_service.py b/app/services/report_service.py
+--- a/app/services/report_service.py
++++ b/app/services/report_service.py
+@@ -12,7 +12,7 @@
+ def monthly_report(conn: sqlite3.Connection, year: int, month: int) -> list[dict]:
+     """해당 월에 걸친 승인된 신청을 직원별 사용 일수로 모은다.
+ 
+-    월 경계를 넘는 신청은 그 달에 해당하는 구간만 센다.
++    월 경계를 넘는 신청은 해당 월에 속한 구간만 센다.
+     """
+     first = date(year, month, 1)
+     last = date(year, month, calendar.monthrange(year, month)[1])

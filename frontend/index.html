@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>1. 폴더 선택 · 코드 리뷰·변경 영향평가</title>
+<link rel="stylesheet" href="tds.css">
+</head>
+<body>
+<div class="app">
+  <header class="app-bar"><div class="app-bar__in">
+    <a class="brand" href="index.html"><span class="brand__mark" aria-hidden="true">R</span>코드 리뷰·변경 영향평가</a>
+    <div id="stepper"></div>
+  </div></header>
+
+  <div class="container">
+    <div id="pick" class="layout-2 layout-2--even">
+      <section class="stack">
+        <header class="top">
+          <h1 class="top__title">리뷰할 폴더를<br>골라 주세요</h1>
+          <p class="top__sub">push 전에 변경이 미치는 영향과 빠뜨린 수정을 알려 드려요. 폴더의 파일은 이 브라우저 안에서만 읽고, 서버에는 변경분(diff)만 보내요.</p>
+        </header>
+        <div class="card">
+          <div class="list-header"><h2 class="list-header__title">이렇게 진행돼요</h2></div>
+          <div class="list-row"><span class="steps-num">1</span><div class="list-row__contents"><div class="list-row__top">폴더를 읽어요</div><div class="list-row__bottom">.git 이 들어 있는 저장소 폴더를 골라요</div></div></div>
+          <div class="border-padding24"></div>
+          <div class="list-row"><span class="steps-num">2</span><div class="list-row__contents"><div class="list-row__top">변경을 확인해요</div><div class="list-row__bottom">HEAD 와 다른 파일만 추려서 보여 줘요</div></div></div>
+          <div class="border-padding24"></div>
+          <div class="list-row"><span class="steps-num">3</span><div class="list-row__contents"><div class="list-row__top">리뷰를 받아요</div><div class="list-row__bottom">영향 범위·누락 의심·규칙 위반을 근거와 함께 알려 줘요</div></div></div>
+        </div>
+      </section>
+
+      <section class="card card--pad" aria-label="폴더 선택">
+        <div id="drop" class="drop" tabindex="0" role="button" aria-label="git 저장소 폴더를 여기에 끌어다 놓기">
+          <div class="drop__emoji" aria-hidden="true">📂</div>
+          <div class="drop__title">폴더를 여기에 끌어다 놓으세요</div>
+          <div class="drop__desc">.git 이 들어 있는 최상위 폴더예요</div>
+        </div>
+        <div class="actions">
+          <button id="btn-picker" class="btn btn--xlarge btn--primary btn--block hidden" type="button"><span class="btn__label">폴더 선택하기</span></button>
+          <label class="btn btn--xlarge btn--dark btn--weak btn--block" id="lbl-input"><span class="btn__label">폴더 고르기 (대체 방식)</span><input id="input-dir" class="file-input" type="file" webkitdirectory multiple></label>
+        </div>
+        <p id="src-note" class="list-header__desc" style="padding-top:12px"></p>
+      </section>
+    </div>
+
+    <section id="busy" class="card card--center hidden" aria-live="polite"></section>
+    <section id="fail" class="card card--center hidden" role="alert"></section>
+  </div>
+</div>
+<script type="module" src="load_page.js"></script>
+</body>
+</html>

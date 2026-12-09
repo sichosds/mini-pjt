@@ -1,0 +1,14 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -11,6 +11,8 @@
+ - `tests/` `unittest` 기반 테스트 (`python -m unittest`)
+ - `scripts/` 개발용 시드·보고서 내보내기
+ 
++조직도는 `docs/org_chart.png` 를 본다.
++
+ ## 실행
+ ```bash
+ pip install -r requirements.txt
+diff --git a/docs/org_chart.png b/docs/org_chart.png
+Binary files /dev/null and b/docs/org_chart.png differ

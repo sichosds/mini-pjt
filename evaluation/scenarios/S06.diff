@@ -1,0 +1,20 @@
+diff --git a/app/services/balance_service.py b/app/services/balance_service.py
+--- a/app/services/balance_service.py
++++ b/app/services/balance_service.py
+@@ -7,7 +7,6 @@
+ 
+ from app.config import load_settings
+ from app.db import load_query
+-from app.utils.dates import today_kst
+ from app.utils.logging_utils import get_logger, log_context
+ 
+ logger = get_logger(__name__)
+@@ -44,7 +43,7 @@
+ 
+ def should_renew(today: Optional[date] = None) -> bool:
+     """오늘이 연차 갱신일(매년 1월 1일, 한국 시간 기준)인지."""
+-    today = today or today_kst()
++    today = today or date.today()
+     return today.month == 1 and today.day == 1
+ 
+ 

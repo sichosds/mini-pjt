@@ -1,0 +1,20 @@
+diff --git a/app/config.py b/app/config.py
+--- a/app/config.py
++++ b/app/config.py
+@@ -9,6 +9,10 @@
+ ROOT = Path(__file__).resolve().parent.parent
+ CONFIG_DIR = ROOT / "config"
+ 
++# 알림 시스템 연동용 임시 키
++AWS_ACCESS_KEY_ID = "AKIAIOSFODNN7EXAMPLE"
++AWS_SECRET_ACCESS_KEY = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
++
+ 
+ def load_yaml(name: str) -> dict:
+     """config/ 아래 yaml 파일을 읽어 dict 로 돌려준다."""
+@@ -21,4 +25,5 @@
+     settings = load_yaml("settings.yaml")
+     settings["db_path"] = os.environ.get("DB_PATH", str(ROOT / "leave.db"))
+     settings["notify_webhook_url"] = os.environ.get("NOTIFY_WEBHOOK_URL", "")
++    settings["aws_access_key_id"] = AWS_ACCESS_KEY_ID
+     return settings

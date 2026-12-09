@@ -1,0 +1,26 @@
+diff --git a/app/utils/validators.py b/app/utils/validators.py
+--- a/app/utils/validators.py
++++ /dev/null
+@@ -1,22 +0,0 @@
+-"""외부 입력 검증. 새 입력은 서비스에서 쓰기 전에 여기를 거친다. (교육용 더미 데이터입니다.)"""
+-from __future__ import annotations
+-
+-import re
+-
+-EMPLOYEE_ID_PATTERN = re.compile(r"^E\d{4}$")
+-REASON_MAX_LEN = 200
+-
+-
+-def validate_employee_id(value: str) -> str:
+-    """직원 번호(예: E0001) 형식을 검사하고 그대로 돌려준다. 틀리면 ValueError."""
+-    if not isinstance(value, str) or not EMPLOYEE_ID_PATTERN.match(value):
+-        raise ValueError(f"직원 번호 형식이 올바르지 않습니다: {value!r}")
+-    return value
+-
+-
+-def validate_reason(value: str, max_len: int = REASON_MAX_LEN) -> str:
+-    """신청 사유 길이를 검사한다. 앞뒤 공백은 제거한다."""
+-    text = (value or "").strip()
+-    if len(text) > max_len:
+-        raise ValueError(f"사유는 {max_len}자 이하여야 합니다")
+-    return text

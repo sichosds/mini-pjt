@@ -1,0 +1,36 @@
+diff --git a/app/services/leave_service.py b/app/services/leave_service.py
+--- a/app/services/leave_service.py
++++ b/app/services/leave_service.py
+@@ -46,7 +46,7 @@
+     rule = load_yaml("leave_types.yaml")[leave_type.value]
+ 
+     check_start_date(start, rule, today)
+-    days = calculate_leave_days(start, end, half_day)
++    days, _ = calculate_leave_days(start, end, half_day)
+     if days <= 0:
+         raise ValueError("업무일이 없는 기간입니다")
+     if has_overlap(conn, employee_id, start, end):
+diff --git a/app/utils/dates.py b/app/utils/dates.py
+--- a/app/utils/dates.py
++++ b/app/utils/dates.py
+@@ -31,10 +31,10 @@
+     return day.weekday() < 5 and day not in holidays
+ 
+ 
+-def calculate_leave_days(start: date, end: date, half_day: bool = False) -> float:
++def calculate_leave_days(start: date, end: date, half_day: bool = False) -> tuple[float, bool]:
+     """start~end 사이 업무일 수를 돌려준다. 반차(half_day)는 하루짜리에만 허용하며 0.5일이다.
+ 
+-    휴가 일수는 이 함수 한 곳에서만 계산한다. 업무일이 하나도 없으면 0.0 을 돌려준다.
++    휴가 일수는 이 함수 한 곳에서만 계산한다. (일수, 반차 여부) 튜플을 돌려준다. 업무일이 하나도 없으면 일수는 0.0 이다.
+     """
+     if end < start:
+         raise ValueError("종료일이 시작일보다 빠릅니다")
+@@ -48,5 +48,5 @@
+     if half_day:
+         if start != end:
+             raise ValueError("반차는 하루만 신청할 수 있습니다")
+-        return 0.5 if days else 0.0
+-    return days
++        return (0.5 if days else 0.0), True
++    return days, False

@@ -1,0 +1,13 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -19,6 +19,9 @@
+ python -m unittest                  # 테스트
+ ```
+ 
++## 테스트 실행 팁
++파일 하나만 돌리려면 `python -m unittest tests.test_dates` 처럼 모듈 이름을 지정한다.
++
+ ## 주요 API
+ | 메서드 | 경로 | 설명 |
+ |---|---|---|

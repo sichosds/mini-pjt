@@ -1,0 +1,38 @@
+THIRD_PARTY_NOTICES — frontend/vendor/ 에 들어 있는 서드파티 소프트웨어
+
+이 프로젝트는 교육용 더미 데이터 서비스입니다. 아래 구성요소는 수정하지 않은 배포본을 그대로
+frontend/vendor/ 에 두고 브라우저에서 불러 씁니다(사내망에서 CDN 에 접속할 수 없다는 전제).
+
+--------------------------------------------------------------------------------
+1. isomorphic-git 1.45.6          vendor/isomorphic-git.umd.min.js (223,749 B)
+   라이선스: MIT
+   출처:     https://github.com/isomorphic-git/isomorphic-git (npm: isomorphic-git)
+   용도:     .git 의 HEAD·설정·객체를 읽어 HEAD 커밋과 변경 파일을 찾는다(읽기 전용).
+   이 번들에 함께 들어 있는 의존 구성요소(번들 시 포함됨):
+     - pako (MIT AND Zlib)
+     - crc-32 (Apache-2.0)
+     - clean-git-ref (Apache-2.0)
+     - 그 밖의 소규모 MIT/ISC 계열 패키지 (isomorphic-git 의 package.json dependencies 참조)
+
+2. buffer 6.0.3                   vendor/buffer.esm.js (jsDelivr 가 ES 모듈로 번들한 판)
+   라이선스: MIT
+   출처:     https://github.com/feross/buffer (npm: buffer)
+   용도:     isomorphic-git 브라우저 빌드가 요구하는 전역 Buffer 폴리필.
+
+3. base64-js 1.5.1                vendor/npm/base64-js.js
+   라이선스: MIT
+   출처:     https://github.com/beatgammit/base64-js (npm: base64-js)
+   용도:     buffer 의 의존 패키지.
+
+4. ieee754 1.2.1                  vendor/npm/ieee754.js
+   라이선스: BSD-3-Clause
+   출처:     https://github.com/feross/ieee754 (npm: ieee754)
+   용도:     buffer 의 의존 패키지.
+
+--------------------------------------------------------------------------------
+라이선스 전문에 관하여
+각 패키지의 저작권 표시와 라이선스 전문(MIT, BSD-3-Clause, Apache-2.0, Zlib)은 위 출처의 LICENSE 파일과
+npm 패키지에 들어 있습니다. 이 파일을 만든 환경에서는 외부 사이트에 접속하지 않았기 때문에 전문을 옮겨
+적지 못했습니다. 제출·배포 전에 npm 패키지(isomorphic-git, buffer, base64-js, ieee754 와 위 의존 구성요소)에서
+LICENSE 전문을 받아 이 파일 아래에 붙여 넣어야 합니다(특히 Apache-2.0 전문과 BSD-3-Clause 의 저작권 고지).
+[TODO: 라이선스 전문 첨부]

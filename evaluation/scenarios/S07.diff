@@ -1,0 +1,771 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -23,9 +23,9 @@
+ | 메서드 | 경로 | 설명 |
+ |---|---|---|
+ | POST | `/leaves` | 휴가 신청 |
+-| GET | `/leaves/{employee_id}` | 직원의 신청 목록 |
+-| DELETE | `/leaves/{request_id}?employee_id=...` | 신청 취소 |
++| GET | `/leaves/{emp_no}` | 직원의 신청 목록 |
++| DELETE | `/leaves/{request_id}?emp_no=...` | 신청 취소 |
+ | GET | `/approvals/pending/{approver_id}` | 내가 결재할 차례인 신청 |
+ | POST | `/approvals/{request_id}/decision` | 승인·반려 |
+-| GET | `/balances/{employee_id}?year=...` | 연차 잔여 |
++| GET | `/balances/{emp_no}?year=...` | 연차 잔여 |
+ | GET | `/health` | 상태 확인 |
+diff --git a/app/db.py b/app/db.py
+--- a/app/db.py
++++ b/app/db.py
+@@ -41,10 +41,10 @@
+     return (SQL_DIR / "queries" / f"{name}.sql").read_text(encoding="utf-8")
+ 
+ 
+-def get_employee(conn: sqlite3.Connection, employee_id: str) -> Optional[dict]:
++def get_employee(conn: sqlite3.Connection, emp_no: str) -> Optional[dict]:
+     """직원 한 명을 dict 로 돌려준다. 없으면 None."""
+     row = conn.execute(
+-        "SELECT employee_id, name, dept, manager_id, role FROM employees WHERE employee_id = :employee_id",
+-        {"employee_id": employee_id},
++        "SELECT emp_no, name, dept, manager_id, role FROM employees WHERE emp_no = :emp_no",
++        {"emp_no": emp_no},
+     ).fetchone()
+     return dict(row) if row else None
+diff --git a/app/models.py b/app/models.py
+--- a/app/models.py
++++ b/app/models.py
+@@ -36,7 +36,7 @@
+ class Employee:
+     """직원."""
+ 
+-    employee_id: str
++    emp_no: str
+     name: str
+     dept: str
+     manager_id: Optional[str]
+@@ -48,7 +48,7 @@
+     """휴가 신청."""
+ 
+     request_id: int
+-    employee_id: str
++    emp_no: str
+     leave_type: LeaveType
+     start_date: str
+     end_date: str
+diff --git a/app/routers/approval.py b/app/routers/approval.py
+--- a/app/routers/approval.py
++++ b/app/routers/approval.py
+@@ -17,7 +17,7 @@
+ 
+ @router.post("/{request_id}/decision")
+ def decide(request_id: int, body: DecisionIn) -> dict:
+-    """신청을 승인하거나 반려한다. 결과에는 신청자의 employee_id 가 들어 있다."""
++    """신청을 승인하거나 반려한다. 결과에는 신청자의 emp_no 가 들어 있다."""
+     with connection() as conn:
+         result = approval_service.decide(conn, request_id, body.approver_id, body.decision, body.comment)
+         return {"data": result, "error": None}
+diff --git a/app/routers/balance.py b/app/routers/balance.py
+--- a/app/routers/balance.py
++++ b/app/routers/balance.py
+@@ -10,9 +10,9 @@
+ router = APIRouter(prefix="/balances", tags=["balances"])
+ 
+ 
+-@router.get("/{employee_id}")
+-def get_balance(employee_id: str, year: Optional[int] = None) -> dict:
++@router.get("/{emp_no}")
++def get_balance(emp_no: str, year: Optional[int] = None) -> dict:
+     """직원의 연차 현황. year 를 생략하면 올해(한국 시간)."""
+     with connection() as conn:
+-        data = balance_service.get_balance(conn, employee_id, year or today_kst().year)
++        data = balance_service.get_balance(conn, emp_no, year or today_kst().year)
+         return {"data": data, "error": None}
+diff --git a/app/routers/leave.py b/app/routers/leave.py
+--- a/app/routers/leave.py
++++ b/app/routers/leave.py
+@@ -15,15 +15,15 @@
+         return {"data": leave_service.create_request(conn, body.model_dump()), "error": None}
+ 
+ 
+-@router.get("/{employee_id}")
+-def list_leaves(employee_id: str) -> dict:
++@router.get("/{emp_no}")
++def list_leaves(emp_no: str) -> dict:
+     """직원의 신청 목록을 돌려준다."""
+     with connection() as conn:
+-        return {"data": leave_service.list_requests(conn, employee_id), "error": None}
++        return {"data": leave_service.list_requests(conn, emp_no), "error": None}
+ 
+ 
+ @router.delete("/{request_id}")
+-def cancel_leave(request_id: int, employee_id: str) -> dict:
++def cancel_leave(request_id: int, emp_no: str) -> dict:
+     """본인의 진행 중 신청을 취소한다."""
+     with connection() as conn:
+-        return {"data": leave_service.cancel_request(conn, request_id, employee_id), "error": None}
++        return {"data": leave_service.cancel_request(conn, request_id, emp_no), "error": None}
+diff --git a/app/schemas.py b/app/schemas.py
+--- a/app/schemas.py
++++ b/app/schemas.py
+@@ -12,7 +12,7 @@
+ class LeaveRequestIn(BaseModel):
+     """휴가 신청 요청 본문."""
+ 
+-    employee_id: str
++    emp_no: str
+     leave_type: LeaveType
+     start_date: date
+     end_date: date
+diff --git a/app/services/approval_service.py b/app/services/approval_service.py
+--- a/app/services/approval_service.py
++++ b/app/services/approval_service.py
+@@ -24,19 +24,19 @@
+         return employee["manager_id"]
+     if role == "dept_head":
+         row = conn.execute(
+-            "SELECT employee_id FROM employees WHERE role = 'dept_head' AND dept = :dept "
+-            "ORDER BY employee_id LIMIT 1",
++            "SELECT emp_no FROM employees WHERE role = 'dept_head' AND dept = :dept "
++            "ORDER BY emp_no LIMIT 1",
+             {"dept": employee["dept"]},
+         ).fetchone()
+-        return row["employee_id"] if row else None
++        return row["emp_no"] if row else None
+     row = conn.execute(
+-        "SELECT employee_id FROM employees WHERE role = :role ORDER BY employee_id LIMIT 1",
++        "SELECT emp_no FROM employees WHERE role = :role ORDER BY emp_no LIMIT 1",
+         {"role": role},
+     ).fetchone()
+-    return row["employee_id"] if row else None
++    return row["emp_no"] if row else None
+ 
+ 
+-def build_approval_line(conn: sqlite3.Connection, employee_id: str, leave_type: str, days: float) -> list[str]:
++def build_approval_line(conn: sqlite3.Connection, emp_no: str, leave_type: str, days: float) -> list[str]:
+     """휴가 종류와 일수에 맞는 결재선(결재자 직원 번호 순서 목록)을 만든다.
+ 
+     본인과 중복 결재자는 뺀다. 비면 인사(hr) 담당자 한 명으로 대신한다.
+@@ -46,17 +46,17 @@
+     if rules is None:
+         raise KeyError(f"결재선 설정이 없는 휴가 종류입니다: {leave_type}")
+     key = "long" if days > config["long_threshold_days"] else "short"
+-    employee = get_employee(conn, employee_id)
++    employee = get_employee(conn, emp_no)
+     if employee is None:
+-        raise LookupError(f"존재하지 않는 직원입니다: {employee_id}")
++        raise LookupError(f"존재하지 않는 직원입니다: {emp_no}")
+     line: list[str] = []
+     for role in rules[key]:
+         approver = resolve_role(conn, role, employee)
+-        if approver and approver != employee_id and approver not in line:
++        if approver and approver != emp_no and approver not in line:
+             line.append(approver)
+     if not line:
+         fallback = resolve_role(conn, "hr", employee)
+-        if fallback and fallback != employee_id:
++        if fallback and fallback != emp_no:
+             line.append(fallback)
+     if not line:
+         raise ValueError("결재선을 만들 수 없습니다")
+@@ -85,7 +85,7 @@
+     본인 신청은 결재할 수 없고, 반려에는 사유가 필요하다. 마지막 단계가 승인되면 연차를 차감한다.
+     """
+     request = conn.execute(
+-        "SELECT request_id, employee_id, leave_type, start_date, end_date, half_day, status "
++        "SELECT request_id, emp_no, leave_type, start_date, end_date, half_day, status "
+         "FROM leave_requests WHERE request_id = :request_id",
+         {"request_id": request_id},
+     ).fetchone()
+@@ -93,7 +93,7 @@
+         raise LookupError(f"존재하지 않는 신청입니다: {request_id}")
+     if request["status"] != "PENDING":
+         raise ValueError("이미 처리된 신청입니다")
+-    if approver_id == request["employee_id"]:
++    if approver_id == request["emp_no"]:
+         raise PermissionError("본인 신청은 결재할 수 없습니다")
+     current = conn.execute(
+         "SELECT approval_id, approver_id, step FROM approvals "
+@@ -103,7 +103,7 @@
+     if current is None or current["approver_id"] != approver_id:
+         raise PermissionError("현재 결재 순서가 아닙니다")
+ 
+-    info = {"employee_id": request["employee_id"], "leave_type": request["leave_type"],
++    info = {"emp_no": request["emp_no"], "leave_type": request["leave_type"],
+             "start_date": request["start_date"], "end_date": request["end_date"]}
+     now = now_kst_iso()
+ 
+@@ -117,10 +117,10 @@
+                      {"request_id": request_id})
+         conn.execute("UPDATE leave_requests SET status = 'REJECTED' WHERE request_id = :request_id",
+                      {"request_id": request_id})
+-        notify(conn, request["employee_id"], "rejected", info)
++        notify(conn, request["emp_no"], "rejected", info)
+         conn.commit()
+-        logger.info("반려 %s", log_context(request["employee_id"], request_id=request_id))
+-        return {"request_id": request_id, "employee_id": request["employee_id"], "status": "REJECTED"}
++        logger.info("반려 %s", log_context(request["emp_no"], request_id=request_id))
++        return {"request_id": request_id, "emp_no": request["emp_no"], "status": "REJECTED"}
+ 
+     if decision != "approve":
+         raise ValueError("decision 은 approve 또는 reject 여야 합니다")
+@@ -135,15 +135,15 @@
+     if following is not None:
+         notify(conn, following["approver_id"], "approval_requested", info)
+         conn.commit()
+-        return {"request_id": request_id, "employee_id": request["employee_id"], "status": "PENDING"}
++        return {"request_id": request_id, "emp_no": request["emp_no"], "status": "PENDING"}
+ 
+     days = calculate_leave_days(date.fromisoformat(request["start_date"]),
+                                 date.fromisoformat(request["end_date"]), bool(request["half_day"]))
+     if load_yaml("leave_types.yaml")[request["leave_type"]]["deduct_balance"]:
+-        deduct(conn, request["employee_id"], date.fromisoformat(request["start_date"]).year, days)
++        deduct(conn, request["emp_no"], date.fromisoformat(request["start_date"]).year, days)
+     conn.execute("UPDATE leave_requests SET status = 'APPROVED', days = :days WHERE request_id = :request_id",
+                  {"days": days, "request_id": request_id})
+-    notify(conn, request["employee_id"], "approved", info)
++    notify(conn, request["emp_no"], "approved", info)
+     conn.commit()
+-    logger.info("최종 승인 %s", log_context(request["employee_id"], request_id=request_id, days=days))
+-    return {"request_id": request_id, "employee_id": request["employee_id"], "status": "APPROVED"}
++    logger.info("최종 승인 %s", log_context(request["emp_no"], request_id=request_id, days=days))
++    return {"request_id": request_id, "emp_no": request["emp_no"], "status": "APPROVED"}
+diff --git a/app/services/balance_service.py b/app/services/balance_service.py
+--- a/app/services/balance_service.py
++++ b/app/services/balance_service.py
+@@ -13,33 +13,33 @@
+ logger = get_logger(__name__)
+ 
+ 
+-def get_balance(conn: sqlite3.Connection, employee_id: str, year: int) -> dict:
++def get_balance(conn: sqlite3.Connection, emp_no: str, year: int) -> dict:
+     """직원의 해당 연도 연차 현황. 행이 없으면 모두 0 으로 돌려준다. remaining = granted + carried_over - used."""
+-    row = conn.execute(load_query("balance"), {"employee_id": employee_id, "year": year}).fetchone()
++    row = conn.execute(load_query("balance"), {"emp_no": emp_no, "year": year}).fetchone()
+     if row is None:
+-        return {"employee_id": employee_id, "year": year, "granted": 0.0, "used": 0.0,
++        return {"emp_no": emp_no, "year": year, "granted": 0.0, "used": 0.0,
+                 "carried_over": 0.0, "remaining": 0.0}
+     balance = dict(row)
+     balance["remaining"] = balance["granted"] + balance["carried_over"] - balance["used"]
+     return balance
+ 
+ 
+-def remaining(conn: sqlite3.Connection, employee_id: str, year: int) -> float:
++def remaining(conn: sqlite3.Connection, emp_no: str, year: int) -> float:
+     """남은 연차 일수."""
+-    return get_balance(conn, employee_id, year)["remaining"]
++    return get_balance(conn, emp_no, year)["remaining"]
+ 
+ 
+-def deduct(conn: sqlite3.Connection, employee_id: str, year: int, days: float) -> None:
++def deduct(conn: sqlite3.Connection, emp_no: str, year: int, days: float) -> None:
+     """연차를 차감한다. 잔여가 부족하면 ValueError. 호출하는 쪽이 commit 한다."""
+     if days <= 0:
+         raise ValueError("차감 일수는 0보다 커야 합니다")
+-    if remaining(conn, employee_id, year) < days:
++    if remaining(conn, emp_no, year) < days:
+         raise ValueError("잔여 연차가 부족합니다")
+     conn.execute(
+-        "UPDATE leave_balances SET used = used + :days WHERE employee_id = :employee_id AND year = :year",
+-        {"days": days, "employee_id": employee_id, "year": year},
++        "UPDATE leave_balances SET used = used + :days WHERE emp_no = :emp_no AND year = :year",
++        {"days": days, "emp_no": emp_no, "year": year},
+     )
+-    logger.info("연차 차감 %s", log_context(employee_id, year=year, days=days))
++    logger.info("연차 차감 %s", log_context(emp_no, year=year, days=days))
+ 
+ 
+ def should_renew(today: Optional[date] = None) -> bool:
+@@ -53,14 +53,14 @@
+     settings = load_settings()
+     cap = settings["max_carry_over"]
+     grant = settings["annual_grant_days"]
+-    rows = conn.execute("SELECT employee_id FROM employees ORDER BY employee_id").fetchall()
++    rows = conn.execute("SELECT emp_no FROM employees ORDER BY emp_no").fetchall()
+     for row in rows:
+-        previous = get_balance(conn, row["employee_id"], year - 1)
++        previous = get_balance(conn, row["emp_no"], year - 1)
+         carry = min(max(previous["remaining"], 0.0), cap)
+         conn.execute(
+-            "INSERT OR REPLACE INTO leave_balances (employee_id, year, granted, used, carried_over) "
+-            "VALUES (:employee_id, :year, :granted, 0, :carry)",
+-            {"employee_id": row["employee_id"], "year": year, "granted": grant, "carry": carry},
++            "INSERT OR REPLACE INTO leave_balances (emp_no, year, granted, used, carried_over) "
++            "VALUES (:emp_no, :year, :granted, 0, :carry)",
++            {"emp_no": row["emp_no"], "year": year, "granted": grant, "carry": carry},
+         )
+     conn.commit()
+     return len(rows)
+diff --git a/app/services/leave_service.py b/app/services/leave_service.py
+--- a/app/services/leave_service.py
++++ b/app/services/leave_service.py
+@@ -13,15 +13,15 @@
+ from app.services.notification_service import notify
+ from app.utils.dates import calculate_leave_days, now_kst_iso, today_kst
+ from app.utils.logging_utils import get_logger, log_context, mask_reason
+-from app.utils.validators import validate_employee_id, validate_reason
++from app.utils.validators import validate_emp_no, validate_reason
+ 
+ logger = get_logger(__name__)
+ 
+ 
+-def has_overlap(conn: sqlite3.Connection, employee_id: str, start: date, end: date) -> bool:
++def has_overlap(conn: sqlite3.Connection, emp_no: str, start: date, end: date) -> bool:
+     """같은 직원의 진행 중·승인된 신청과 기간이 겹치면 True."""
+     row = conn.execute(load_query("overlap_check"),
+-                       {"employee_id": employee_id, "start_date": start.isoformat(),
++                       {"emp_no": emp_no, "start_date": start.isoformat(),
+                         "end_date": end.isoformat()}).fetchone()
+     return row["cnt"] > 0
+ 
+@@ -36,9 +36,9 @@
+ def create_request(conn: sqlite3.Connection, payload: dict, today: Optional[date] = None) -> dict:
+     """휴가를 신청한다. 검증을 통과하면 신청과 결재선을 만들고 첫 결재자에게 알린다."""
+     today = today or today_kst()
+-    employee_id = validate_employee_id(payload["employee_id"])
+-    if get_employee(conn, employee_id) is None:
+-        raise LookupError(f"존재하지 않는 직원입니다: {employee_id}")
++    emp_no = validate_emp_no(payload["emp_no"])
++    if get_employee(conn, emp_no) is None:
++        raise LookupError(f"존재하지 않는 직원입니다: {emp_no}")
+     leave_type = LeaveType(payload["leave_type"])
+     start, end = payload["start_date"], payload["end_date"]
+     half_day = bool(payload.get("half_day", False))
+@@ -49,39 +49,39 @@
+     days = calculate_leave_days(start, end, half_day)
+     if days <= 0:
+         raise ValueError("업무일이 없는 기간입니다")
+-    if has_overlap(conn, employee_id, start, end):
++    if has_overlap(conn, emp_no, start, end):
+         raise ValueError("기간이 겹치는 신청이 있습니다")
+-    if rule["deduct_balance"] and remaining(conn, employee_id, start.year) < days:
++    if rule["deduct_balance"] and remaining(conn, emp_no, start.year) < days:
+         raise ValueError("잔여 연차가 부족합니다")
+ 
+     cursor = conn.execute(
+-        "INSERT INTO leave_requests (employee_id, leave_type, start_date, end_date, half_day, days, status, reason, created_at) "
+-        "VALUES (:employee_id, :leave_type, :start_date, :end_date, :half_day, :days, 'PENDING', :reason, :created_at)",
+-        {"employee_id": employee_id, "leave_type": leave_type.value, "start_date": start.isoformat(),
++        "INSERT INTO leave_requests (emp_no, leave_type, start_date, end_date, half_day, days, status, reason, created_at) "
++        "VALUES (:emp_no, :leave_type, :start_date, :end_date, :half_day, :days, 'PENDING', :reason, :created_at)",
++        {"emp_no": emp_no, "leave_type": leave_type.value, "start_date": start.isoformat(),
+          "end_date": end.isoformat(), "half_day": int(half_day), "days": days, "reason": reason,
+          "created_at": now_kst_iso()},
+     )
+     request_id = cursor.lastrowid
+-    line = build_approval_line(conn, employee_id, leave_type.value, days)
++    line = build_approval_line(conn, emp_no, leave_type.value, days)
+     create_approvals(conn, request_id, line)
+     notify(conn, line[0], "approval_requested",
+-           {"employee_id": employee_id, "leave_type": leave_type.value,
++           {"emp_no": emp_no, "leave_type": leave_type.value,
+             "start_date": start.isoformat(), "end_date": end.isoformat()})
+     conn.commit()
+-    logger.info("신청 생성 %s", log_context(employee_id, request_id=request_id, days=days, reason=mask_reason(reason)))
+-    return {"request_id": request_id, "employee_id": employee_id, "days": days,
++    logger.info("신청 생성 %s", log_context(emp_no, request_id=request_id, days=days, reason=mask_reason(reason)))
++    return {"request_id": request_id, "emp_no": emp_no, "days": days,
+             "status": "PENDING", "approval_line": line}
+ 
+ 
+-def cancel_request(conn: sqlite3.Connection, request_id: int, employee_id: str) -> dict:
++def cancel_request(conn: sqlite3.Connection, request_id: int, emp_no: str) -> dict:
+     """신청자 본인이 진행 중(PENDING)인 신청을 취소한다."""
+     row = conn.execute(
+-        "SELECT request_id, employee_id, status FROM leave_requests WHERE request_id = :request_id",
++        "SELECT request_id, emp_no, status FROM leave_requests WHERE request_id = :request_id",
+         {"request_id": request_id},
+     ).fetchone()
+     if row is None:
+         raise LookupError(f"존재하지 않는 신청입니다: {request_id}")
+-    if row["employee_id"] != employee_id:
++    if row["emp_no"] != emp_no:
+         raise PermissionError("본인 신청만 취소할 수 있습니다")
+     if row["status"] != "PENDING":
+         raise ValueError("진행 중인 신청만 취소할 수 있습니다")
+@@ -90,10 +90,10 @@
+     conn.execute("UPDATE approvals SET status = 'CANCELLED' WHERE request_id = :request_id AND status = 'WAITING'",
+                  {"request_id": request_id})
+     conn.commit()
+-    return {"request_id": request_id, "employee_id": employee_id, "status": "CANCELLED"}
++    return {"request_id": request_id, "emp_no": emp_no, "status": "CANCELLED"}
+ 
+ 
+-def list_requests(conn: sqlite3.Connection, employee_id: str) -> list[dict]:
++def list_requests(conn: sqlite3.Connection, emp_no: str) -> list[dict]:
+     """직원 한 명의 신청 목록(시작일 최근 순)."""
+-    rows = conn.execute(load_query("employee_leaves"), {"employee_id": employee_id}).fetchall()
++    rows = conn.execute(load_query("employee_leaves"), {"emp_no": emp_no}).fetchall()
+     return [dict(r) for r in rows]
+diff --git a/app/services/notification_service.py b/app/services/notification_service.py
+--- a/app/services/notification_service.py
++++ b/app/services/notification_service.py
+@@ -10,7 +10,7 @@
+ logger = get_logger(__name__)
+ 
+ TEMPLATES = {
+-    "approval_requested": "[결재 요청] {employee_id} 님의 {leave_type} 신청 ({start_date} ~ {end_date})",
++    "approval_requested": "[결재 요청] {emp_no} 님의 {leave_type} 신청 ({start_date} ~ {end_date})",
+     "approved": "[승인] {leave_type} 신청이 승인되었습니다 ({start_date} ~ {end_date})",
+     "rejected": "[반려] {leave_type} 신청이 반려되었습니다 ({start_date} ~ {end_date})",
+ }
+@@ -29,8 +29,8 @@
+         raise ConnectionError("웹훅 주소가 설정되지 않았습니다")
+ 
+ 
+-def notify(conn: sqlite3.Connection, employee_id: str, kind: str, request: dict) -> bool:
+-    """수신자(employee_id)에게 알림을 보낸다. 최대 notify_max_retries 번 시도하고 결과를 notification_log 에 기록한다."""
++def notify(conn: sqlite3.Connection, emp_no: str, kind: str, request: dict) -> bool:
++    """수신자(emp_no)에게 알림을 보낸다. 최대 notify_max_retries 번 시도하고 결과를 notification_log 에 기록한다."""
+     settings = load_settings()
+     message = build_message(kind, request)
+     attempts = 0
+@@ -41,11 +41,11 @@
+             send_webhook(settings["notify_webhook_url"], message)
+             sent = True
+         except ConnectionError:
+-            logger.warning("알림 전송 실패 %s", log_context(employee_id, kind=kind, attempt=attempts))
++            logger.warning("알림 전송 실패 %s", log_context(emp_no, kind=kind, attempt=attempts))
+     conn.execute(
+-        "INSERT INTO notification_log (employee_id, kind, status, attempts, created_at) "
+-        "VALUES (:employee_id, :kind, :status, :attempts, :created_at)",
+-        {"employee_id": employee_id, "kind": kind, "status": "SENT" if sent else "FAILED",
++        "INSERT INTO notification_log (emp_no, kind, status, attempts, created_at) "
++        "VALUES (:emp_no, :kind, :status, :attempts, :created_at)",
++        {"emp_no": emp_no, "kind": kind, "status": "SENT" if sent else "FAILED",
+          "attempts": attempts, "created_at": now_kst_iso()},
+     )
+     return sent
+diff --git a/app/services/report_service.py b/app/services/report_service.py
+--- a/app/services/report_service.py
++++ b/app/services/report_service.py
+@@ -23,6 +23,6 @@
+         start = max(date.fromisoformat(row["start_date"]), first)
+         end = min(date.fromisoformat(row["end_date"]), last)
+         days = calculate_leave_days(start, end, bool(row["half_day"]))
+-        totals[row["employee_id"]] = totals.get(row["employee_id"], 0.0) + days
+-    return [{"employee_id": emp, "year": year, "month": month, "days": days}
++        totals[row["emp_no"]] = totals.get(row["emp_no"], 0.0) + days
++    return [{"emp_no": emp, "year": year, "month": month, "days": days}
+             for emp, days in sorted(totals.items())]
+diff --git a/app/utils/logging_utils.py b/app/utils/logging_utils.py
+--- a/app/utils/logging_utils.py
++++ b/app/utils/logging_utils.py
+@@ -22,6 +22,6 @@
+     return (text[:2] + "***") if text else ""
+ 
+ 
+-def log_context(employee_id: str, **extra: object) -> dict:
+-    """로그에 함께 남길 문맥. 항상 employee_id 를 포함한다."""
+-    return {"employee_id": employee_id, **extra}
++def log_context(emp_no: str, **extra: object) -> dict:
++    """로그에 함께 남길 문맥. 항상 emp_no 를 포함한다."""
++    return {"emp_no": emp_no, **extra}
+diff --git a/app/utils/validators.py b/app/utils/validators.py
+--- a/app/utils/validators.py
++++ b/app/utils/validators.py
+@@ -7,7 +7,7 @@
+ REASON_MAX_LEN = 200
+ 
+ 
+-def validate_employee_id(value: str) -> str:
++def validate_emp_no(value: str) -> str:
+     """직원 번호(예: E0001) 형식을 검사하고 그대로 돌려준다. 틀리면 ValueError."""
+     if not isinstance(value, str) or not EMPLOYEE_ID_PATTERN.match(value):
+         raise ValueError(f"직원 번호 형식이 올바르지 않습니다: {value!r}")
+diff --git a/config/settings.yaml b/config/settings.yaml
+--- a/config/settings.yaml
++++ b/config/settings.yaml
+@@ -3,5 +3,5 @@
+ max_carry_over: 5          # 다음 해로 이월할 수 있는 최대 연차 일수
+ annual_grant_days: 15      # 매년 1월 1일에 부여하는 연차 일수
+ notify_max_retries: 3      # 알림 전송 최대 시도 횟수
+-admin_employee_ids:
++admin_emp_nos:
+   - E0010
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -9,4 +9,4 @@
+ - `leave_service.create_request` 는 `approval_service.build_approval_line` 으로 결재선을 만들고 `notification_service.notify` 로 첫 결재자에게 알린다.
+ - `approval_service.decide` 는 마지막 단계 승인 시 `balance_service.deduct` 로 연차를 차감한다.
+ - 휴가 일수 계산은 `utils/dates.calculate_leave_days` 를 `leave_service`, `approval_service`, `report_service` 가 호출한다.
+-- 직원 식별자 `employee_id` 는 모델·스키마·SQL·설정·테스트 전반에서 쓰인다.
++- 직원 식별자 `emp_no` 는 모델·스키마·SQL·설정·테스트 전반에서 쓰인다.
+diff --git a/docs/DB_SCHEMA.md b/docs/DB_SCHEMA.md
+--- a/docs/DB_SCHEMA.md
++++ b/docs/DB_SCHEMA.md
+@@ -2,11 +2,11 @@
+ 
+ | 테이블 | 주요 열 | 설명 |
+ |---|---|---|
+-| `employees` | `employee_id`(PK), `manager_id`, `role` | 직원. `role` 은 member·manager·dept_head·hr |
+-| `leave_balances` | `employee_id`, `year`(복합 PK), `granted`, `used`, `carried_over` | 연도별 연차 |
+-| `leave_requests` | `request_id`(PK), `employee_id`, `leave_type`, `half_day`, `days`, `status` | 휴가 신청 |
++| `employees` | `emp_no`(PK), `manager_id`, `role` | 직원. `role` 은 member·manager·dept_head·hr |
++| `leave_balances` | `emp_no`, `year`(복합 PK), `granted`, `used`, `carried_over` | 연도별 연차 |
++| `leave_requests` | `request_id`(PK), `emp_no`, `leave_type`, `half_day`, `days`, `status` | 휴가 신청 |
+ | `approvals` | `request_id`, `approver_id`, `step`, `status` | 신청별 결재 단계 |
+-| `notification_log` | `employee_id`(수신자), `kind`, `status`, `attempts` | 알림 전송 기록 |
++| `notification_log` | `emp_no`(수신자), `kind`, `status`, `attempts` | 알림 전송 기록 |
+ 
+-`employee_id` 는 `E` + 숫자 4자리(예: `E0001`)이며 `app/utils/validators.py` 가 형식을 검사한다.
++`emp_no` 는 `E` + 숫자 4자리(예: `E0001`)이며 `app/utils/validators.py` 가 형식을 검사한다.
+ 스키마를 바꿀 때는 `sql/migrations/` 에 새 파일을 추가하고 `sql/schema.sql`, `sql/queries/` 도 함께 고친다.
+diff --git a/scripts/seed_dev.py b/scripts/seed_dev.py
+--- a/scripts/seed_dev.py
++++ b/scripts/seed_dev.py
+@@ -11,7 +11,7 @@
+     """DB_PATH(기본 ./leave.db)에 스키마와 시드를 적용하고 직원 수를 출력한다."""
+     conn = get_connection()
+     init_db(conn, seed=True)
+-    count = conn.execute("SELECT COUNT(employee_id) AS cnt FROM employees").fetchone()["cnt"]
++    count = conn.execute("SELECT COUNT(emp_no) AS cnt FROM employees").fetchone()["cnt"]
+     conn.close()
+     print(f"시드 완료: 직원 {count}명")
+ 
+diff --git a/sql/migrations/004_rename_employee_id.sql b/sql/migrations/004_rename_employee_id.sql
+--- /dev/null
++++ b/sql/migrations/004_rename_employee_id.sql
+@@ -0,0 +1,5 @@
++-- 교육용 더미 데이터입니다. 직원 식별자 열 이름을 employee_id 에서 emp_no 로 바꾼다.
++ALTER TABLE employees RENAME COLUMN employee_id TO emp_no;
++ALTER TABLE leave_balances RENAME COLUMN employee_id TO emp_no;
++ALTER TABLE leave_requests RENAME COLUMN employee_id TO emp_no;
++ALTER TABLE notification_log RENAME COLUMN employee_id TO emp_no;
+diff --git a/sql/queries/balance.sql b/sql/queries/balance.sql
+--- a/sql/queries/balance.sql
++++ b/sql/queries/balance.sql
+@@ -1,5 +1,5 @@
+ -- 교육용 더미 데이터입니다. 직원의 해당 연도 연차 잔액 행.
+-SELECT employee_id, year, granted, used, carried_over
++SELECT emp_no, year, granted, used, carried_over
+ FROM leave_balances
+-WHERE employee_id = :employee_id
++WHERE emp_no = :emp_no
+   AND year = :year
+diff --git a/sql/queries/employee_leaves.sql b/sql/queries/employee_leaves.sql
+--- a/sql/queries/employee_leaves.sql
++++ b/sql/queries/employee_leaves.sql
+@@ -1,5 +1,5 @@
+ -- 교육용 더미 데이터입니다. 직원 한 명의 신청 목록(최근 시작일 순).
+-SELECT request_id, employee_id, leave_type, start_date, end_date, half_day, days, status
++SELECT request_id, emp_no, leave_type, start_date, end_date, half_day, days, status
+ FROM leave_requests
+-WHERE employee_id = :employee_id
++WHERE emp_no = :emp_no
+ ORDER BY start_date DESC
+diff --git a/sql/queries/monthly_report.sql b/sql/queries/monthly_report.sql
+--- a/sql/queries/monthly_report.sql
++++ b/sql/queries/monthly_report.sql
+@@ -1,7 +1,7 @@
+ -- 교육용 더미 데이터입니다. 해당 월과 기간이 겹치는 승인된 신청.
+-SELECT employee_id, request_id, leave_type, start_date, end_date, half_day
++SELECT emp_no, request_id, leave_type, start_date, end_date, half_day
+ FROM leave_requests
+ WHERE status = 'APPROVED'
+   AND start_date <= :last_day
+   AND end_date >= :first_day
+-ORDER BY employee_id, start_date
++ORDER BY emp_no, start_date
+diff --git a/sql/queries/overlap_check.sql b/sql/queries/overlap_check.sql
+--- a/sql/queries/overlap_check.sql
++++ b/sql/queries/overlap_check.sql
+@@ -1,7 +1,7 @@
+ -- 교육용 더미 데이터입니다. 같은 직원의 진행 중·승인된 신청 중 기간이 겹치는 건수.
+ SELECT COUNT(request_id) AS cnt
+ FROM leave_requests
+-WHERE employee_id = :employee_id
++WHERE emp_no = :emp_no
+   AND status IN ('PENDING', 'APPROVED')
+   AND start_date <= :end_date
+   AND end_date >= :start_date
+diff --git a/sql/queries/pending_approvals.sql b/sql/queries/pending_approvals.sql
+--- a/sql/queries/pending_approvals.sql
++++ b/sql/queries/pending_approvals.sql
+@@ -1,5 +1,5 @@
+ -- 교육용 더미 데이터입니다. 결재자가 지금 처리할 차례인 신청(앞 단계가 모두 승인된 것만).
+-SELECT a.request_id, a.step, r.employee_id, r.leave_type, r.start_date, r.end_date, r.days
++SELECT a.request_id, a.step, r.emp_no, r.leave_type, r.start_date, r.end_date, r.days
+ FROM approvals a
+ JOIN leave_requests r ON r.request_id = a.request_id
+ WHERE a.approver_id = :approver_id
+diff --git a/sql/schema.sql b/sql/schema.sql
+--- a/sql/schema.sql
++++ b/sql/schema.sql
+@@ -1,7 +1,7 @@
+ -- 교육용 더미 데이터입니다.
+ -- 현재 스키마 전체 스냅샷. 변경은 sql/migrations/ 에 새 파일을 추가하고 이 파일과 sql/queries/ 도 함께 고친다.
+ CREATE TABLE IF NOT EXISTS employees (
+-    employee_id TEXT PRIMARY KEY,
++    emp_no TEXT PRIMARY KEY,
+     name        TEXT NOT NULL,
+     dept        TEXT NOT NULL,
+     manager_id  TEXT,
+@@ -10,17 +10,17 @@
+ );
+ 
+ CREATE TABLE IF NOT EXISTS leave_balances (
+-    employee_id  TEXT NOT NULL,
++    emp_no  TEXT NOT NULL,
+     year         INTEGER NOT NULL,
+     granted      REAL NOT NULL,
+     used         REAL NOT NULL DEFAULT 0,
+     carried_over REAL NOT NULL DEFAULT 0,
+-    PRIMARY KEY (employee_id, year)
++    PRIMARY KEY (emp_no, year)
+ );
+ 
+ CREATE TABLE IF NOT EXISTS leave_requests (
+     request_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+-    employee_id TEXT NOT NULL,
++    emp_no TEXT NOT NULL,
+     leave_type  TEXT NOT NULL,
+     start_date  TEXT NOT NULL,
+     end_date    TEXT NOT NULL,
+@@ -43,7 +43,7 @@
+ 
+ CREATE TABLE IF NOT EXISTS notification_log (
+     notification_id INTEGER PRIMARY KEY AUTOINCREMENT,
+-    employee_id     TEXT NOT NULL,
++    emp_no     TEXT NOT NULL,
+     kind            TEXT NOT NULL,
+     status          TEXT NOT NULL,
+     attempts        INTEGER NOT NULL,
+diff --git a/sql/seed.sql b/sql/seed.sql
+--- a/sql/seed.sql
++++ b/sql/seed.sql
+@@ -1,5 +1,5 @@
+ -- 교육용 더미 데이터입니다. 가상의 직원 정보입니다.
+-INSERT INTO employees (employee_id, name, dept, manager_id, role, hired_on) VALUES
++INSERT INTO employees (emp_no, name, dept, manager_id, role, hired_on) VALUES
+     ('E0001', '김하늘', '개발', 'E0002', 'member',    '2022-03-02'),
+     ('E0002', '이바다', '개발', 'E0003', 'manager',   '2019-07-01'),
+     ('E0003', '박구름', '개발', NULL,    'dept_head', '2016-01-04'),
+@@ -8,7 +8,7 @@
+     ('E0006', '한별빛', '영업', NULL,    'dept_head', '2015-02-02'),
+     ('E0010', '오지원', '인사', NULL,    'hr',        '2018-04-02');
+ 
+-INSERT INTO leave_balances (employee_id, year, granted, used, carried_over) VALUES
++INSERT INTO leave_balances (emp_no, year, granted, used, carried_over) VALUES
+     ('E0001', 2025, 15, 10, 0),
+     ('E0004', 2025, 15, 2,  0),
+     ('E0001', 2026, 15, 0,  0),
+diff --git a/tests/test_approval_service.py b/tests/test_approval_service.py
+--- a/tests/test_approval_service.py
++++ b/tests/test_approval_service.py
+@@ -8,9 +8,9 @@
+ TODAY = date(2026, 2, 1)
+ 
+ 
+-def make_request(conn, employee_id="E0001", start=date(2026, 3, 9), end=date(2026, 3, 11), leave_type="annual"):
++def make_request(conn, emp_no="E0001", start=date(2026, 3, 9), end=date(2026, 3, 11), leave_type="annual"):
+     return leave_service.create_request(
+-        conn, {"employee_id": employee_id, "leave_type": leave_type, "start_date": start,
++        conn, {"emp_no": emp_no, "leave_type": leave_type, "start_date": start,
+                "end_date": end, "half_day": False, "reason": "개인 사정"}, today=TODAY)
+ 
+ 
+diff --git a/tests/test_leave_service.py b/tests/test_leave_service.py
+--- a/tests/test_leave_service.py
++++ b/tests/test_leave_service.py
+@@ -9,7 +9,7 @@
+ 
+ 
+ def payload(**overrides):
+-    base = {"employee_id": "E0001", "leave_type": "annual", "start_date": date(2026, 3, 9),
++    base = {"emp_no": "E0001", "leave_type": "annual", "start_date": date(2026, 3, 9),
+             "end_date": date(2026, 3, 11), "half_day": False, "reason": "개인 사정"}
+     base.update(overrides)
+     return base
+@@ -57,11 +57,11 @@
+ 
+     def test_unknown_employee_rejected(self):
+         with self.assertRaises(LookupError):
+-            leave_service.create_request(self.conn, payload(employee_id="E9999"), today=TODAY)
++            leave_service.create_request(self.conn, payload(emp_no="E9999"), today=TODAY)
+ 
+-    def test_bad_employee_id_format_rejected(self):
++    def test_bad_emp_no_format_rejected(self):
+         with self.assertRaises(ValueError):
+-            leave_service.create_request(self.conn, payload(employee_id="1"), today=TODAY)
++            leave_service.create_request(self.conn, payload(emp_no="1"), today=TODAY)
+ 
+     def test_cancel_only_by_owner(self):
+         created = leave_service.create_request(self.conn, payload(), today=TODAY)
+@@ -74,7 +74,7 @@
+         leave_service.create_request(self.conn, payload(), today=TODAY)
+         rows = leave_service.list_requests(self.conn, "E0001")
+         self.assertEqual(len(rows), 1)
+-        self.assertEqual(rows[0]["employee_id"], "E0001")
++        self.assertEqual(rows[0]["emp_no"], "E0001")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_logging_utils.py b/tests/test_logging_utils.py
+--- a/tests/test_logging_utils.py
++++ b/tests/test_logging_utils.py
+@@ -11,9 +11,9 @@
+     def test_mask_reason_empty(self):
+         self.assertEqual(mask_reason(""), "")
+ 
+-    def test_log_context_always_has_employee_id(self):
++    def test_log_context_always_has_emp_no(self):
+         context = log_context("E0001", request_id=3)
+-        self.assertEqual(context, {"employee_id": "E0001", "request_id": 3})
++        self.assertEqual(context, {"emp_no": "E0001", "request_id": 3})
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/test_report_service.py b/tests/test_report_service.py
+--- a/tests/test_report_service.py
++++ b/tests/test_report_service.py
+@@ -17,17 +17,17 @@
+ 
+     def test_month_boundary_counts_only_days_in_month(self):
+         request = leave_service.create_request(
+-            self.conn, {"employee_id": "E0001", "leave_type": "annual", "start_date": date(2026, 3, 30),
++            self.conn, {"emp_no": "E0001", "leave_type": "annual", "start_date": date(2026, 3, 30),
+                         "end_date": date(2026, 4, 2), "half_day": False, "reason": ""}, today=date(2026, 2, 1))
+         approve_all(self.conn, request)
+         march = report_service.monthly_report(self.conn, 2026, 3)
+         april = report_service.monthly_report(self.conn, 2026, 4)
+-        self.assertEqual([(r["employee_id"], r["days"]) for r in march], [("E0001", 2.0)])
+-        self.assertEqual([(r["employee_id"], r["days"]) for r in april], [("E0001", 2.0)])
++        self.assertEqual([(r["emp_no"], r["days"]) for r in march], [("E0001", 2.0)])
++        self.assertEqual([(r["emp_no"], r["days"]) for r in april], [("E0001", 2.0)])
+ 
+     def test_unapproved_requests_excluded(self):
+         leave_service.create_request(
+-            self.conn, {"employee_id": "E0001", "leave_type": "annual", "start_date": date(2026, 3, 9),
++            self.conn, {"emp_no": "E0001", "leave_type": "annual", "start_date": date(2026, 3, 9),
+                         "end_date": date(2026, 3, 9), "half_day": False, "reason": ""}, today=date(2026, 2, 1))
+         self.assertEqual(report_service.monthly_report(self.conn, 2026, 3), [])
+ 
+diff --git a/tests/test_validators.py b/tests/test_validators.py
+--- a/tests/test_validators.py
++++ b/tests/test_validators.py
+@@ -1,18 +1,18 @@
+ """validators 테스트. (교육용 더미 데이터입니다.)"""
+ import unittest
+ 
+-from app.utils.validators import validate_employee_id, validate_reason
++from app.utils.validators import validate_emp_no, validate_reason
+ 
+ 
+ class ValidatorsTest(unittest.TestCase):
+-    def test_valid_employee_id(self):
+-        self.assertEqual(validate_employee_id("E0001"), "E0001")
++    def test_valid_emp_no(self):
++        self.assertEqual(validate_emp_no("E0001"), "E0001")
+ 
+-    def test_invalid_employee_ids(self):
++    def test_invalid_emp_nos(self):
+         for bad in ["", "e0001", "E001", "E00001", "X0001", None, 1]:
+             with self.subTest(bad=bad):
+                 with self.assertRaises(ValueError):
+-                    validate_employee_id(bad)
++                    validate_emp_no(bad)
+ 
+     def test_reason_trimmed(self):
+         self.assertEqual(validate_reason("  개인 사정  "), "개인 사정")
