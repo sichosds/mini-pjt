@@ -10,6 +10,8 @@ pydantic>=2.7
 langchain
 langchain-core
 langchain-aws
+langchain-openai           # 사내 LLM·임베딩을 OpenAI 호환 API 로 쓸 때(LLM_PROVIDER=openai)
+openai
 langchain-community
 langchain-classic          # EnsembleRetriever
 langchain-text-splitters

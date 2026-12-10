@@ -1,7 +1,7 @@
 // 1단계(폴더 선택): 폴더를 읽어 HEAD 대비 diff 를 만들고 저장한 뒤 diff.html 로 넘어간다.
-import { availableSources, fromPicker, fromDrop, fromInput, scanFolder } from "./folder_source.js";
-import { buildDiff } from "./git_diff.js";
-import { setItem, removeItem } from "./store.js";
+import { availableSources, fromPicker, fromDrop, fromInput } from "./folder_source.js";
+import { loadFolder } from "./folder_load.js";
+import { mountServerStatus } from "./server_status.js";
 import { renderStepper, loaderBlock, resultBlock, button } from "./ui.js";
 
 const $ = (id) => document.getElementById(id);
@@ -12,6 +12,13 @@ function showBusy(message) {
   $("fail").classList.add("hidden");
   $("busy").classList.remove("hidden");
   $("busy").replaceChildren(loaderBlock({ label: "폴더를 읽고 있어요", description: message }));
+}
+
+/** 처음 화면(폴더 선택)으로 되돌린다. */
+function showPick() {
+  $("busy").classList.add("hidden");
+  $("fail").classList.add("hidden");
+  $("pick").classList.remove("hidden");
 }
 
 function showFail(message) {
@@ -28,16 +35,8 @@ function showFail(message) {
 
 async function handleRoot(root) {
   try {
-    const t0 = performance.now();
     showBusy("파일 목록을 확인하는 중…");
-    const scan = await scanFolder(root, (n) => showBusy(`파일 ${n}개를 확인했어요`));
-    const diff = await buildDiff(scan, showBusy);
-    await removeItem("job");
-    await setItem("session", {
-      rootName: scan.rootName, fileCount: scan.files.size, readSeconds: Math.round((performance.now() - t0) / 100) / 10,
-      repoUrl: diff.repoUrl, headSha: diff.headSha, branch: diff.branch,
-      entries: diff.entries, diffText: diff.diffText, warnings: diff.warnings, skippedDirs: diff.skippedDirs,
-    });
+    await loadFolder(root, showBusy);
     location.href = "diff.html";
   } catch (e) {
     showFail(e && e.message ? e.message : String(e));
@@ -46,10 +45,13 @@ async function handleRoot(root) {
 
 function init() {
   const src = availableSources();
+  // 같은 일을 하는 버튼은 하나만 보인다: 이 브라우저가 지원하면 폴더 선택 창, 아니면 파일 선택 창(webkitdirectory)
   $("btn-picker").classList.toggle("hidden", !src.picker);
+  $("lbl-input").classList.toggle("hidden", src.picker);
   $("src-note").textContent = src.picker
-    ? "폴더 선택 창은 읽기 전용으로 열려요."
-    : "이 주소(http)에서는 폴더 끌어다 놓기를 기본으로 쓰고, 안 되면 '폴더 고르기(대체 방식)'를 써 주세요.";
+    ? "읽기 권한을 묻는 창이 뜨면 '보기'를 허용해 주세요."
+    : "브라우저가 업로드를 물어도 괜찮아요. 파일은 올라가지 않아요.";
+  const openChooser = () => (src.picker ? $("btn-picker").click() : $("input-dir").click());
 
   $("btn-picker").addEventListener("click", async () => {
     try { const root = await fromPicker(); if (root) await handleRoot(root); }
@@ -62,11 +64,13 @@ function init() {
   });
 
   const drop = $("drop");
+  drop.addEventListener("click", openChooser);
+  drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openChooser(); } });
   ["dragenter", "dragover"].forEach((n) => drop.addEventListener(n, (e) => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach((n) => drop.addEventListener(n, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
   drop.addEventListener("drop", (e) => {
     const root = fromDrop(e.dataTransfer); // 반드시 동기 호출
-    if (!root) { showFail("파일이 아니라 폴더를 놓아 주세요."); return; }
+    if (!root) { showFail("파일이 아니라 프로젝트 폴더를 끌어다 놓아 주세요."); return; }
     handleRoot(root);
   });
   window.addEventListener("dragover", (e) => e.preventDefault()); // 영역 밖에 놓아도 브라우저가 파일을 열지 않게
@@ -74,5 +78,8 @@ function init() {
 }
 
 init();
+mountServerStatus($("server-status"));
+// 변경 확인 화면에서 브라우저 뒤로 가기로 돌아오면 브라우저가 "읽는 중" 화면 그대로(bfcache) 되살린다 → 처음 화면으로 되돌린다
+window.addEventListener("pageshow", (e) => { if (e.persisted) showPick(); });
 // 시험용 진입점: 자동화가 폴더 노드 트리를 직접 넣을 수 있게 한다(실제 사용에는 쓰이지 않음)
 window.__app = { handleRoot };

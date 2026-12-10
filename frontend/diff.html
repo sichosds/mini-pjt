@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#ffffff">
 <title>2. 변경 확인 · 코드 리뷰·변경 영향평가</title>
-<link rel="stylesheet" href="tds.css">
+<link rel="stylesheet" href="app.css">
 </head>
 <body>
 <div class="app">
@@ -17,7 +17,10 @@
   <div class="container">
     <header class="top">
       <h1 class="top__title" id="title">변경 내용을 확인하고 있어요</h1>
-      <p class="top__sub" id="sub"></p>
+      <div class="top__subrow">
+        <p class="top__sub" id="sub"></p>
+        <div id="top-actions"></div>
+      </div>
     </header>
 
     <div id="content" class="layout-2 hidden">
@@ -34,13 +37,19 @@
             <p class="field__help">서버가 이 커밋을 가져와 변경을 덮어서 검토해요. <span id="branch"></span></p>
           </div>
         </section>
+        <div id="server-status"></div>
         <div id="warnings"></div>
       </aside>
 
       <main class="stack">
         <section class="card" aria-labelledby="h-files">
           <div class="list-header"><h2 class="list-header__title" id="h-files">변경된 파일</h2><div class="list-header__right" id="count"></div></div>
+          <div class="select-bar" id="select-bar">
+            <label class="check-line"><span class="check-box"><input type="checkbox" id="sel-all"><span class="check-box__mark" aria-hidden="true"></span></span><span>전체 선택</span></label>
+            <span class="select-bar__count" id="sel-count"></span>
+          </div>
           <div id="files"></div>
+          <p class="select-note" id="select-note"></p>
         </section>
         <details class="card board-row board-row--card">
           <summary>서버로 보낼 diff 미리보기</summary>

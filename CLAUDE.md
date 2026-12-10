@@ -6,9 +6,10 @@
 
 ## 기술 스택 (고정 — 임의 변경 금지)
 - Python, LangChain, LangGraph (검증 환경: Python 3.14, langchain 1.5, langgraph 1.2)
-- LLM: Amazon Bedrock `ChatBedrockConverse(model="us.anthropic.claude-sonnet-4-5-20250929-v1:0", region_name="us-east-1")`
-- 임베딩: `BedrockEmbeddings(model_id="amazon.titan-embed-text-v2:0", region_name="us-east-1")` (1024차원). 인자명이 LLM 은 `model`, 임베딩은 `model_id` 로 다르다.
-- 벡터DB: Chroma, `persist_directory="./chroma_db"` (프로젝트 루트 기준 고정), 컬렉션 이름은 SERVICE.md 확정 후 정한다.
+- LLM(기본값): Amazon Bedrock `ChatBedrockConverse(model="us.anthropic.claude-sonnet-4-5-20250929-v1:0", region_name="us-east-1")`. 사내 환경으로 옮길 때는 코드 수정 없이 `.env` 의 `LLM_PROVIDER`(`openai` = OpenAI 호환 API)·`LLM_MODEL`·`LLM_ENDPOINT_URL` 로 바꾼다(`src/llm.py` 한 곳에서만 모델을 만든다).
+- 임베딩(기본값): `BedrockEmbeddings(model_id="amazon.titan-embed-text-v2:0", region_name="us-east-1")` (1024차원). 인자명이 LLM 은 `model`, 임베딩은 `model_id` 로 다르다. `EMBED_PROVIDER`·`EMBED_MODEL` 로 교체 가능하며 모델이 바뀌면 컬렉션 이름이 달라진다.
+- 벡터DB: Chroma, 기본 `persist_directory="./chroma_db"`(프로젝트 루트 기준, `CHROMA_DIR` 로 변경), 컬렉션 `review_knowledge`. 지식 문서 폴더는 기본 `./data`(`KNOWLEDGE_DIR`).
+- 코드 소스(git)는 `GIT_ALLOWED_HOSTS`·`GIT_AUTH_MODE`·`GIT_TOKEN` 으로 github.com 외 사내 git(GitHub Enterprise 등)으로 전환한다. 접속 로그·리뷰 .md 보관은 SERVICE.md 정책 10(`ACCESS_LOG_ENABLED`·`REVIEW_ARCHIVE`).
 - Agent 생성은 `from langchain.agents import create_agent` 를 쓴다. 구 API `langgraph.prebuilt.create_react_agent` 는 쓰지 않는다.
 - 멀티 에이전트가 필요하면 `langgraph_supervisor.create_supervisor`. 서브에이전트에는 반드시 `name=` 을 준다.
 - API 서버: FastAPI + uvicorn. MCP 는 `fastmcp`(서버) + `langchain_mcp_adapters`(클라이언트), 전송은 stdio.

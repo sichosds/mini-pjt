@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field  # noqa: E402
 from src.diffs import parse_question  # noqa: E402
 from src.guards import check_text_citations, load_rule_ids  # noqa: E402
 from src.llm import get_llm  # noqa: E402
-from src.settings import DATA_DIR, get_settings  # noqa: E402
+from src.settings import get_settings  # noqa: E402
 from src.workspace import WorkspaceError, prepare_workspace  # noqa: E402
 
 EVAL_DIR = ROOT / "evaluation"
@@ -149,13 +149,19 @@ def judge(llm: Any, answer: str, sc: dict[str, Any] | None, row: dict[str, str])
     ]
     prompt = ChatPromptTemplate.from_messages([("system", JUDGE_SYSTEM), ("human", JUDGE_USER)])
     chain = prompt | llm.with_structured_output(Verdict)
-    out = chain.invoke(
-        {
-            "answer": answer, "title": (sc or {}).get("title", row["id"]),
-            "files": ", ".join((sc or {}).get("changed_files", [])) or "(없음)",
-            "traits": fmt(traits), "issues": "\n".join(issue_lines) or "(없음)", "forbidden": fmt(forbidden),
-        }
-    )
+    payload = {
+        "answer": answer, "title": (sc or {}).get("title", row["id"]),
+        "files": ", ".join((sc or {}).get("changed_files", [])) or "(없음)",
+        "traits": fmt(traits), "issues": "\n".join(issue_lines) or "(없음)", "forbidden": fmt(forbidden),
+    }
+    for attempt in range(4):  # 판정 모델이 가끔 형식을 어긴 출력(리스트 대신 문자열)을 내므로 다시 시도한다. 마지막 실패는 그대로 올린다.
+        try:
+            out = chain.invoke(payload)
+            break
+        except Exception as e:  # noqa: BLE001
+            if attempt == 3:
+                raise
+            print(f"  (판정 형식 오류 {type(e).__name__}, 다시 시도 {attempt + 1}/3)", flush=True)
     return out if isinstance(out, Verdict) else Verdict()
 
 
@@ -220,6 +226,18 @@ def evaluate_row(row: dict[str, str], meta: dict[str, Any], args: argparse.Names
 # ── RAGAS (선택) ─────────────────────────────────────────────────
 
 
+def _ragas_finished(result: Any) -> bool:
+    """RAGAS 가 모델 응답이 끝까지 생성됐는지 판정하는 함수. Bedrock 은 정상 종료를 `end_turn` 으로 알려 주는데 RAGAS 기본 판정은
+    이 값을 몰라 항상 "끝나지 않음" 으로 보고 4개 지표를 NaN 으로 만들었다. 길이 제한으로 잘린 경우만 미완료로 본다."""
+    for gens in result.generations:
+        for g in gens:
+            md = getattr(getattr(g, "message", None), "response_metadata", None) or {}
+            reason = md.get("stopReason") or md.get("finish_reason") or (g.generation_info or {}).get("finish_reason") or ""
+            if str(reason).lower() in {"max_tokens", "length", "model_context_window_exceeded"}:
+                return False
+    return True
+
+
 def run_ragas(results: list[dict[str, Any]], meta: dict[str, Any]) -> dict[str, float]:
     """contexts 가 있는 문항에 RAGAS 4지표를 매긴다. 기준 답은 정답지(심어 둔 문제 요약)로 만든다. LLM·임베딩은 Bedrock."""
     from langchain_core.documents import Document  # noqa: F401
@@ -227,6 +245,7 @@ def run_ragas(results: list[dict[str, Any]], meta: dict[str, Any]) -> dict[str, 
     from ragas.embeddings import LangchainEmbeddingsWrapper
     from ragas.llms import LangchainLLMWrapper
     from ragas.metrics import Faithfulness, LLMContextPrecisionWithReference, LLMContextRecall, ResponseRelevancy
+    from ragas.run_config import RunConfig
 
     from src.llm import get_embeddings
 
@@ -237,18 +256,21 @@ def run_ragas(results: list[dict[str, Any]], meta: dict[str, Any]) -> dict[str, 
         if not r.get("contexts") or not sc or not sc["planted_issues"]:
             continue
         reference = " ".join(i["summary"] for i in sc["planted_issues"])
+        # 리뷰 대상 diff 는 모델이 받은 입력이라 답변의 근거에 포함한다(빼면 변경된 줄에 대한 주장이 전부 근거 없음으로 채점된다).
+        diff_file = SCN_DIR / f"{r['id']}.diff"
+        diff = diff_file.read_bytes().decode("utf-8") if diff_file.exists() else ""
         samples.append({
             "user_input": f"{sc['title']} 변경(파일: {', '.join(sc['changed_files'])})의 영향 범위·누락·규칙 위반은?",
             "response": r["answer"],
-            "retrieved_contexts": [f"[{c['doc_id']}]\n{c['text']}" for c in r["contexts"]],
+            "retrieved_contexts": [f"[{c['doc_id']}]\n{c['text']}" for c in r["contexts"]] + ([f"[변경 diff]\n{diff}"] if diff else []),
             "reference": reference,
         })
     if not samples:
         return {}
-    llm = LangchainLLMWrapper(get_llm())
+    llm = LangchainLLMWrapper(get_llm(), is_finished_parser=_ragas_finished)
     emb = LangchainEmbeddingsWrapper(get_embeddings())
     metrics = [LLMContextRecall(llm=llm), LLMContextPrecisionWithReference(llm=llm), Faithfulness(llm=llm), ResponseRelevancy(llm=llm, embeddings=emb)]
-    res = evaluate(EvaluationDataset.from_list(samples), metrics=metrics)
+    res = evaluate(EvaluationDataset.from_list(samples), metrics=metrics, run_config=RunConfig(timeout=600))  # 기본 180초는 컨텍스트가 많은 문항에서 모자라 NaN 이 난다
     df = res.to_pandas()
     return {col: round(float(df[col].mean()), 3) for col in df.columns if col not in ("user_input", "response", "retrieved_contexts", "reference")}
 
@@ -299,7 +321,7 @@ def main() -> None:
         want = {x.strip() for x in args.only.split(",")}
         rows = [r for r in rows if r["id"] in want]
     llm = None if args.no_judge else get_llm()
-    rule_ids = load_rule_ids(DATA_DIR)
+    rule_ids = load_rule_ids(Path(get_settings().knowledge_dir))
 
     all_runs: list[list[dict[str, Any]]] = []
     for n in range(args.repeat):

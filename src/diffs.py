@@ -13,7 +13,8 @@ from src.guards import PathEscape, safe_resolve
 from src.schemas import ParsedRequest
 
 _SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
-_HEADER = re.compile(r"^(repo_url|head_sha)\s*:\s*(.*)$", re.I)
+_HEADER = re.compile(r"^(repo_url|head_sha|branch|author_mail|author_name)\s*:\s*(.*)$", re.I)
+_HEADER_FIELDS = {"repo_url": "repo_url", "head_sha": "head_sha", "branch": "branch", "author_mail": "author_mail", "author_name": "author_name"}
 _DIFF_GIT = re.compile(r"^diff --git a/(.+?) b/(.+)$")
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
@@ -22,7 +23,7 @@ _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 def parse_question(question: str) -> ParsedRequest:
-    """"메타 헤더(repo_url:, head_sha:) + 빈 줄 + diff" 형식의 `question` 을 나눈다.
+    """"메타 헤더(repo_url:, head_sha: 필수 / branch:, author_mail:, author_name: 선택) + 빈 줄 + diff" 형식의 `question` 을 나눈다.
 
     헤더가 없으면 일반 질문으로 본다(단, `diff --git` 로 시작하면 헤더 없는 diff 로 본다).
     """
@@ -35,10 +36,7 @@ def parse_question(question: str) -> ParsedRequest:
         if not m:
             break
         key, value = m.group(1).lower(), m.group(2).strip()
-        if key == "repo_url":
-            req.repo_url = value
-        else:
-            req.head_sha = value
+        setattr(req, _HEADER_FIELDS[key], value[:200])  # 선택 줄(branch·author_*)은 접속 로그용 참고 정보이며 길이를 제한한다
         req.has_header = True
         i += 1
     if req.has_header:

@@ -157,7 +157,7 @@ export function normalizeRepoUrl(url) {
  * 읽어 둔 폴더에서 HEAD 대비 변경을 찾아 diff 를 만든다.
  * @param {{files:Map, skipped:string[]}} scan folder_source.scanFolder 의 결과
  * @param {(msg:string)=>void} onProgress 진행 안내
- * @returns {Promise<{headSha, branch, repoUrl, entries, diffText, warnings, timingsMs, fsReads, fsWriteAttempts}>}
+ * @returns {Promise<{headSha, branch, authorMail, authorName, repoUrl, entries, diffText, warnings, timingsMs, fsReads, fsWriteAttempts}>}
  */
 export async function buildDiff(scan, onProgress = () => {}) {
   const git = await loadGit();
@@ -169,12 +169,16 @@ export async function buildDiff(scan, onProgress = () => {}) {
   const lap = () => { const t = performance.now(); return () => Math.round(performance.now() - t); };
 
   if (!files.has(".git/HEAD")) {
-    throw new Error("선택한 폴더에서 .git 폴더를 찾지 못했습니다. git 저장소의 최상위 폴더를 선택해 주세요.");
+    throw new Error("열어 주신 폴더에서 git 기록(.git 폴더)을 찾지 못했어요. git 으로 관리하는 프로젝트의 가장 바깥 폴더를 열어 주세요.");
   }
   let t = lap();
   try { R.headSha = await git.resolveRef({ fs, dir, ref: "HEAD" }); }
-  catch { throw new Error("HEAD 커밋을 읽지 못했습니다(커밋이 하나도 없는 저장소이거나 .git 이 손상됨)."); }
-  R.branch = await git.currentBranch({ fs, dir }).catch(() => null);
+  catch { throw new Error("마지막 커밋을 읽지 못했어요. 아직 커밋을 한 번도 하지 않은 프로젝트이거나 git 기록이 손상된 것 같아요."); }
+  R.branch = await git.currentBranch({ fs, dir }).catch(() => null) || ""; // 분리된 HEAD 면 빈 값
+  // 접속 로그용 자기 신고 값: 폴더 자신의 .git/config 의 user 항목만 읽는다(시스템·전역 설정은 브라우저가 못 읽는다)
+  const cfg = async (path) => { try { return (await git.getConfig({ fs, dir, path })) || ""; } catch { return ""; } };
+  R.authorMail = await cfg("user.email");
+  R.authorName = await cfg("user.name");
   let rawUrl = "";
   try { rawUrl = (await git.getConfig({ fs, dir, path: "remote.origin.url" })) || ""; } catch { /* 원격이 없을 수 있다 */ }
   R.repoUrl = normalizeRepoUrl(rawUrl);

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#ffffff">
 <title>3. 리뷰 결과 · 코드 리뷰·변경 영향평가</title>
-<link rel="stylesheet" href="tds.css">
+<link rel="stylesheet" href="app.css">
 </head>
 <body>
 <div class="app">
@@ -16,19 +16,28 @@
 
   <div class="container">
     <header class="top">
-      <h1 class="top__title" id="title">리뷰를 준비하고 있어요</h1>
-      <p class="top__sub" id="sub"></p>
-      <div class="top__badges" id="sev"></div>
+      <div class="top__row">
+        <h1 class="top__title" id="title">리뷰를 준비하고 있어요</h1>
+        <div class="top__badges" id="sev"></div>
+      </div>
+      <div class="top__subrow">
+        <p class="top__sub" id="sub"></p>
+        <div id="top-actions"></div>
+      </div>
     </header>
 
-    <main>
-      <section id="status" aria-live="polite"></section>
-      <section id="answer" class="answer-grid"></section>
-      <div id="extras" class="hidden">
-        <div id="contexts"></div>
-        <div id="trace"></div>
-      </div>
-    </main>
+    <div class="result-layout" id="layout">
+      <main class="result-main">
+        <div id="tools" class="export-bar"></div>
+        <section id="status" aria-live="polite"></section>
+        <section id="answer" class="answer-grid"></section>
+        <div id="extras" class="hidden">
+          <div id="contexts"></div>
+          <div id="trace"></div>
+        </div>
+      </main>
+      <aside id="chat"></aside>
+    </div>
   </div>
   <div id="cta"></div>
 </div>

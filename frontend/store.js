@@ -42,3 +42,9 @@ export async function requireSession() {
   if (!s) { location.replace("index.html"); return null; }
   return s;
 }
+
+/** 후속 질문에 쓰는 리뷰 ID(리뷰 요청 때 보낸 X-Request-Id). 새로고침해도 남도록 sessionStorage 에 둔다. */
+const REVIEW_ID_KEY = "review_id";
+export function getReviewId() { try { return sessionStorage.getItem(REVIEW_ID_KEY) || ""; } catch { return ""; } }
+export function setReviewId(id) { try { sessionStorage.setItem(REVIEW_ID_KEY, id); } catch { /* 저장 불가면 후속 질문만 쓸 수 없다 */ } }
+export function clearReviewId() { try { sessionStorage.removeItem(REVIEW_ID_KEY); } catch { /* 무시 */ } }

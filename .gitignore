@@ -15,8 +15,15 @@ checkpoints.sqlite
 *.sqlite
 *.jsonl
 *.log
-evaluation/results/
 .workspaces/
+
+# 평가 원본 결과: 기본은 올리지 않고, 보고서(round1·round2)가 근거로 인용하는 5개만 제출물에 포함한다
+evaluation/results/*
+!evaluation/results/round1.json
+!evaluation/results/round2_a.json
+!evaluation/results/ragas_round2_withdiff.json
+!evaluation/results/ragas_round2_nodiff.json
+!evaluation/results/faith_statements.json
 
 # 교육 원본 자료(PDF)는 public repo 에 올리지 않습니다
 Docs/
@@ -29,3 +36,7 @@ Thumbs.db
 
 # Claude Code 로컬 설정
 .claude/settings.local.json
+
+# 로그
+logs/
+review_archive/

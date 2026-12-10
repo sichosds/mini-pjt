@@ -151,6 +151,7 @@ def safe_resolve(root: Path, rel: str) -> Path:
 # ── 인용 검증 (정책 3, SERVICE.md §5) ─────────────────────────────
 
 _RULE_HEADING = re.compile(r"^##\s+((?:CR|FD)-[A-Z]{2,3}-\d{3})\b", re.M)
+_ANY_HEADING = re.compile(r"^##\s+(.+?)\s*$", re.M)
 _RULE_ID = re.compile(r"\b(?:CR|FD)-[A-Z]{2,3}-\d{3}\b")
 _CODE_CITE = re.compile(
     r"(?<![\w/.])((?:[\w.\-]+/)*[\w.\-]+\.(?:py|sql|ya?ml|md|json|toml|txt|ini|cfg)):(\d+)(?:\s*[-–~]\s*(\d+))?"
@@ -159,10 +160,16 @@ _REF = re.compile(r"^`?([^:\s`]+):(\d+)(?:\s*[-–~]\s*(\d+))?`?$")
 
 
 def load_rule_ids(data_dir: Path) -> set[str]:
-    """`data/*.md` 의 `## 규칙ID 제목` 머리글에서 문서 ID 집합을 만든다."""
+    """지식 폴더의 `*.md` 에서 문서 ID 집합을 만든다. `## 규칙ID 제목` 은 규칙 ID 를, 그 밖의 `## 제목`(사내 문서)은 제목을 ID 로 본다."""
     ids: set[str] = set()
     for md in sorted(Path(data_dir).glob("*.md")):
-        ids.update(_RULE_HEADING.findall(md.read_text(encoding="utf-8")))
+        if md.name.lower() == "readme.md":
+            continue  # RAG 적재에서도 README 는 제외한다
+        text = md.read_text(encoding="utf-8")
+        ids.update(_RULE_HEADING.findall(text))
+        for head in _ANY_HEADING.findall(text):
+            if not _RULE_HEADING.match("## " + head):
+                ids.add(head)
     return ids
 
 
@@ -174,6 +181,14 @@ def _line_count(path: Path, cache: dict[Path, int]) -> int:
     return cache[path]
 
 
+def _unique_by_name(root: Path, name: str) -> Path | None:
+    """작업공간에서 파일명이 `name` 인 파일이 정확히 하나일 때 그 경로를 돌려준다(.git 안은 제외). 없거나 여럿이면 None."""
+    if not Path(root).is_dir():
+        return None
+    hits = [p for p in Path(root).rglob(name) if p.is_file() and ".git" not in p.relative_to(root).parts]
+    return hits[0] if len(hits) == 1 else None
+
+
 def code_ref_ok(root: Path, path: str, start: int, end: int | None, cache: dict[Path, int] | None = None) -> bool:
     """`경로:줄` 인용이 작업공간에 실제로 있는지(파일 존재, 줄 번호 범위 안) 확인한다."""
     cache = cache if cache is not None else {}
@@ -181,6 +196,11 @@ def code_ref_ok(root: Path, path: str, start: int, end: int | None, cache: dict[
         target = safe_resolve(root, path)
     except PathEscape:
         return False
+    if not target.is_file() and "/" not in path and "\\" not in path:
+        # 설명 문장에서는 경로 없이 파일명만 쓰는 일이 많다. 작업공간에 그 이름의 파일이 하나뿐이면 그 파일로 본다(여러 개면 모호하므로 인정하지 않는다).
+        found = _unique_by_name(root, path)
+        if found is not None:
+            target = found
     if not target.is_file():
         return False
     n = _line_count(target, cache)

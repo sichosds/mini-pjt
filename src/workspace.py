@@ -13,16 +13,18 @@ import stat
 import subprocess
 import tarfile
 import uuid
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.diffs import AppliedFile, apply_diff, parse_diff
 from src.guards import mask_secrets
 from src.schemas import ParsedRequest
-from src.settings import WORKSPACE_ROOT, Settings, get_settings
+from src.settings import Settings, get_settings
 
 _FULL_SHA = re.compile(r"^[0-9a-fA-F]{40}$")
-_GITHUB_URL = re.compile(r"^https://github\.com/[\w.\-]+/[\w.\-]+?(?:\.git)?/?$")
+_REPO_PATH = re.compile(r"^/[\w.\-]+(?:/[\w.\-]+)+?(?:\.git)?/?$")  # /소유자/레포 (GitLab 하위 그룹처럼 더 깊어도 된다)
+_SCP_URL = re.compile(r"^(?:[\w.\-]+@)?([\w.\-]+):(?!//)([\w.\-]+(?:/[\w.\-]+)+?)(?:\.git)?/?$")  # git@host:소유자/레포.git
 GIT_TIMEOUT_SEC = 180
 
 
@@ -75,15 +77,67 @@ def _force_remove(func, path, _exc) -> None:  # type: ignore[no-untyped-def]
         pass
 
 
-def _git_env(token: str = "") -> dict[str, str]:
-    """git 실행 환경. 자격 증명 도우미를 끄고, 토큰은 extraheader 환경 변수로만 넘긴다."""
+def normalize_repo_url(raw: str, s: Settings) -> tuple[str, str]:
+    """`repo_url` 을 검사해 (https 주소, 호스트)를 돌려준다. 허용 호스트(`GIT_ALLOWED_HOSTS`)가 아니면 WorkspaceError.
+
+    서버 토큰은 이 호스트에만 보낸다. 요청이 준 주소로 토큰이 새 나가지 않게 하는 장치다(정책 6).
+    scp 형식(`git@host:소유자/레포.git`)과 `ssh://` 형식은 허용 호스트일 때 https 로 바꾼다.
+    """
+    text = (raw or "").strip()
+    allowed = ", ".join(s.git_allowed_hosts)
+    scheme = "https"
+    m = _SCP_URL.match(text) if "://" not in text else None
+    if m:
+        host, path = m.group(1).lower(), "/" + m.group(2)
+    else:
+        try:
+            u = urlsplit(text)
+        except ValueError:
+            u = None
+        if u is None or u.scheme not in ("https", "http", "ssh") or not u.hostname:
+            raise WorkspaceError(f"repo_url 은 `https://<git 호스트>/<소유자>/<레포>` 형식이어야 합니다(허용 호스트: {allowed}).")
+        scheme = "http" if u.scheme == "http" else "https"
+        host, path = u.hostname.lower(), u.path
+        if u.username and u.scheme != "ssh":  # https://user:token@host/... 처럼 자격 증명이 든 주소는 받지 않는다
+            raise WorkspaceError("repo_url 에 사용자 이름·토큰이 들어 있습니다. 자격 증명이 없는 주소를 보내 주세요.")
+        if u.port and u.scheme != "ssh":
+            host = f"{host}:{u.port}"
+    bare_host = host.split(":")[0]
+    if bare_host not in s.git_allowed_hosts and host not in s.git_allowed_hosts:
+        raise WorkspaceError(f"허용되지 않은 git 호스트입니다(`{bare_host}`). 서버에 설정된 호스트({allowed})의 레포만 리뷰할 수 있습니다.")
+    if scheme == "http" and not s.git_allow_http:
+        raise WorkspaceError("http 주소는 허용되지 않습니다. https 주소를 쓰거나 서버 설정(GIT_ALLOW_HTTP)을 확인해 주세요.")
+    if not _REPO_PATH.match(path):
+        raise WorkspaceError(f"repo_url 은 `{scheme}://{host}/<소유자>/<레포>` 형식이어야 합니다.")
+    return f"{scheme}://{host}{path.rstrip('/')}", host
+
+
+def _auth_header(s: Settings, token: str) -> str:
+    """`GIT_AUTH_MODE` 에 맞는 Authorization 헤더 값. 토큰이 없거나 `none` 이면 빈 문자열."""
+    if not token or s.git_auth_mode == "none":
+        return ""
+    if s.git_auth_mode == "bearer":
+        return f"AUTHORIZATION: bearer {token}"
+    basic = base64.b64encode(f"{s.git_auth_user}:{token}".encode()).decode()
+    return f"AUTHORIZATION: basic {basic}"
+
+
+def _git_env(token: str = "", settings: Settings | None = None, host: str = "") -> dict[str, str]:
+    """git 실행 환경. 자격 증명 도우미를 끄고, 토큰은 extraheader 환경 변수로만 넘긴다(허용 호스트 한 곳에만)."""
+    s = settings or get_settings()
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
     # autocrlf=false: Git for Windows 의 전역 설정이 archive 결과를 CRLF 로 바꾸지 않게 한다(HEAD blob 그대로).
     cfg = [("credential.helper", ""), ("core.autocrlf", "false"), ("core.eol", "lf")]
-    if token:
-        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-        cfg.append(("http.https://github.com/.extraheader", f"AUTHORIZATION: basic {basic}"))
+    if s.tls_ca_bundle:
+        cfg.append(("http.sslCAInfo", s.tls_ca_bundle))
+    if not s.tls_verify:
+        cfg.append(("http.sslVerify", "false"))
+    header = _auth_header(s, token)
+    if header and host:
+        cfg.append((f"http.https://{host}/.extraheader", header))
+        if s.git_allow_http:
+            cfg.append((f"http.http://{host}/.extraheader", header))
     env["GIT_CONFIG_COUNT"] = str(len(cfg))
     for i, (k, v) in enumerate(cfg):
         env[f"GIT_CONFIG_KEY_{i}"] = k
@@ -91,19 +145,22 @@ def _git_env(token: str = "") -> dict[str, str]:
     return env
 
 
-def _scrub(text: str, token: str) -> str:
+def _scrub(text: str, token: str, user: str = "x-access-token") -> str:
     """git 출력에서 토큰·비밀 값을 가린다."""
     secrets = [token] if token else []
     if token:
-        secrets.append(base64.b64encode(f"x-access-token:{token}".encode()).decode())
+        secrets.append(base64.b64encode(f"{user}:{token}".encode()).decode())
+        if user != "x-access-token":
+            secrets.append(base64.b64encode(f"x-access-token:{token}".encode()).decode())
     return mask_secrets(text or "", secrets)[0]
 
 
-def _run_git(args: list[str], cwd: Path, token: str = "") -> str:
+def _run_git(args: list[str], cwd: Path, token: str = "", settings: Settings | None = None, host: str = "") -> str:
     """git 을 실행하고 stdout 을 돌려준다. 실패하면 마스킹한 stderr 와 함께 WorkspaceError."""
+    s = settings or get_settings()
     try:
         p = subprocess.run(
-            ["git", *args], cwd=cwd, env=_git_env(token), capture_output=True, text=True,
+            ["git", *args], cwd=cwd, env=_git_env(token, s, host), capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=GIT_TIMEOUT_SEC,
         )
     except FileNotFoundError as e:
@@ -111,7 +168,7 @@ def _run_git(args: list[str], cwd: Path, token: str = "") -> str:
     except subprocess.TimeoutExpired as e:
         raise WorkspaceError("코드를 가져오는 데 시간이 너무 오래 걸려 중단했습니다.", "git timeout") from e
     if p.returncode != 0:
-        raise GitCommandError(_scrub((p.stderr or p.stdout).strip(), token))
+        raise GitCommandError(_scrub((p.stderr or p.stdout).strip(), token, s.git_auth_user))
     return p.stdout
 
 
@@ -123,11 +180,11 @@ def _not_fetchable(sha: str, detail: str) -> WorkspaceError:
     )
 
 
-def _extract_archive(gitdir: Path, sha: str, dest: Path) -> None:
+def _extract_archive(gitdir: Path, sha: str, dest: Path, settings: Settings | None = None) -> None:
     """`git archive` 를 tar 로 읽어 dest 에 푼다(링크·상위 경로는 건너뜀)."""
     dest.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(
-        ["git", "archive", "--format=tar", sha], cwd=gitdir, env=_git_env(),
+        ["git", "archive", "--format=tar", sha], cwd=gitdir, env=_git_env("", settings),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     assert proc.stdout is not None
@@ -162,27 +219,26 @@ def prepare_workspace(req: ParsedRequest, settings: Settings | None = None, base
         source, remote, token = "local", s.repo_local_path, ""
         if not Path(remote).exists():
             raise WorkspaceError("서버에 설정된 로컬 레포 경로를 찾을 수 없습니다. 서버 설정을 확인해 주세요.")
+        host = ""
     else:
         source, token = "github", s.github_read_token
-        remote = (req.repo_url or "").strip()
-        if not _GITHUB_URL.match(remote):
-            raise WorkspaceError("repo_url 은 `https://github.com/<소유자>/<레포>` 형식의 GitHub 주소여야 합니다.")
-        if not token:
-            raise WorkspaceError("서버에 GitHub 읽기 토큰이 설정되어 있지 않아 비공개 레포를 가져올 수 없습니다. 서버 설정을 확인해 주세요.")
+        remote, host = normalize_repo_url(req.repo_url, s)
+        if not token and s.git_auth_mode != "none":
+            raise WorkspaceError("서버에 git 읽기 토큰이 설정되어 있지 않아 비공개 레포를 가져올 수 없습니다. 서버 설정(GIT_TOKEN)을 확인해 주세요.")
 
-    base = (base_dir or WORKSPACE_ROOT) / uuid.uuid4().hex
+    base = (base_dir or Path(s.workspace_dir)) / uuid.uuid4().hex
     gitdir, root = base / "git", base / "src"
     ws = Workspace(root=root, head_sha=sha, source=source, _base=base)
     try:
         gitdir.mkdir(parents=True)
         try:
-            _run_git(["init", "-q"], gitdir)
+            _run_git(["init", "-q"], gitdir, settings=s)
         except GitCommandError as e:
             raise WorkspaceError("서버가 작업공간을 만들지 못했습니다.", e.detail) from None
         fetch = ["fetch", "-q"] + (["--depth", "1"] if source == "github" else []) + [remote, sha]
         try:
-            _run_git(fetch, gitdir, token)
-            _extract_archive(gitdir, sha, root)
+            _run_git(fetch, gitdir, token, s, host)
+            _extract_archive(gitdir, sha, root, s)
         except GitCommandError as e:
             raise _not_fetchable(sha, e.detail) from None
         shutil.rmtree(gitdir, onexc=_force_remove)  # git 객체는 더 필요 없다

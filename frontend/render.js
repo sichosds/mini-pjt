@@ -1,13 +1,17 @@
 // 결과 렌더링. answer 는 마크다운 텍스트이므로 항상 HTML 이스케이프한 뒤 제한된 문법만 변환한다
 // (제목·목록·표·코드 블록·굵게·인라인 코드). 서버가 보낸 문자열을 innerHTML 로 그대로 넣지 않는다.
 
+import { findingKey, primaryFile, STATES, isDone } from "./findings.js";
+import { openMenu } from "./menu.js";
+
 /** HTML 이스케이프. */
 export function esc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
-// 심각도 → TDS Badge 색: 상=red, 중=yellow, 하=blue (small · weak)
-const SEV_COLOR = { "상": "red", "중": "yellow", "하": "blue" };
+// 심각도 → 배지 색: 상=red, 중·하=회색 (small · weak)
+// 색은 위험 신호에만 쓴다: 치명적(상)만 빨강, 나머지는 회색
+const SEV_COLOR = { "상": "red", "중": "elephant", "하": "elephant" };
 const badge = (sev) => `<span class="badge badge--small badge--weak badge--${SEV_COLOR[sev]}" data-sev="${sev}" title="심각도 ${sev}">${sev}</span>`;
 
 /** 이스케이프된 한 줄 안의 인라인 문법을 변환한다. 심각도 표기([상], (심각도: 중), 심각도: 하)는 배지로 바꾼다. */
@@ -60,7 +64,8 @@ export function mdToHtml(text) {
       const tag = /\d/.test(li[2]) ? "ol" : "ul";
       if (list !== tag) { flushList(); out.push(`<${tag}>`); list = tag; }
       const depth = Math.min(3, Math.floor(li[1].replace(/\t/g, "  ").length / 2));
-      out.push(`<li${depth ? ` class="d${depth}"` : ""}>${inline(esc(li[3]))}</li>`);
+      const task = li[3].match(/^\[( |x|X)\]\s+(.*)$/); // 작업 목록(- [ ] / - [x])은 ☐ ☑ 로 보여 준다
+      out.push(`<li${depth ? ` class="d${depth}"` : ""}>${task ? (task[1] === " " ? "☐ " : "☑ ") + inline(esc(task[2])) : inline(esc(li[3]))}</li>`);
       i++;
       continue;
     }
@@ -106,8 +111,8 @@ export function splitSections(answer) {
   return { preamble: preamble.join("\n").trim(), sections };
 }
 
-// ───────────────────────── DOM 조립 (TDS ListHeader · Border · BoardRow) ─────────────────────────
-function el(tag, attrs = {}, ...kids) {
+// ───────────────────────── DOM 조립 (목록 머리글 · 구분선 · 접이식 행) ─────────────────────────
+export function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (k === "class") e.className = v;
@@ -222,10 +227,10 @@ export function parseReview(answer) {
 }
 
 // 항목 첫 줄 끝의 `관점 · 유형`(백틱)을 떼어 낸다. 관점·유형이 계약 목록에 없으면 떼지 않고 그대로 둔다.
-const PERSPECTIVES = ["정확성", "유지보수성", "가독성", "효율성", "보안", "엣지 케이스·오류 처리"];
+export const PERSPECTIVES = ["정확성", "유지보수성", "가독성", "효율성", "보안", "엣지 케이스·오류 처리"];
 const TYPES = ["영향 범위", "누락 의심", "규칙 위반"];
 const norm = (x) => x.replace(/\s+/g, "").replace(/[·ㆍ・,/]/g, "");
-function splitTags(md) {
+export function splitTags(md) {
   const nl = md.indexOf("\n");
   const first = nl < 0 ? md : md.slice(0, nl), rest = nl < 0 ? "" : md.slice(nl);
   const m = first.match(/\s*`([^`·]+?)\s*[·ㆍ・]\s*([^`]+?)`\s*$/);
@@ -236,12 +241,13 @@ function splitTags(md) {
   return { persp, type, md: first.slice(0, m.index) + rest };
 }
 
-const GROUPS = [
+export const GROUPS = [
   { key: "critical", title: "치명적", color: "red", desc: "버그 · 보안 문제 · breaking change" },
-  { key: "improve", title: "개선사항", color: "yellow", desc: "코드 품질 · 성능 향상 제안" },
-  { key: "minor", title: "사소한 사항", color: "blue", desc: "포맷팅 · 경미한 스타일 문제" },
+  { key: "improve", title: "개선사항", color: "elephant", desc: "코드 품질 · 성능 향상 제안" },
+  { key: "minor", title: "사소한 사항", color: "elephant", desc: "포맷팅 · 경미한 스타일 문제" },
 ];
-const VERDICT = { approve: { label: "승인", color: "green" }, request: { label: "변경 요청", color: "red" } };
+const STATUS_LABEL = { added: ["추가", "elephant"], modified: ["수정", "elephant"], deleted: ["삭제", "red"] };
+export const VERDICT = { approve: { label: "승인", color: "green" }, request: { label: "변경 요청", color: "red" } };
 
 /** 결과 페이지 상단 요약: {format, verdict, counts} (새 형식) 또는 {format:"v1", sev} (옛 4섹션 형식). */
 export function reviewOverview(answer) {
@@ -249,7 +255,7 @@ export function reviewOverview(answer) {
   return r ? { format: "v2", verdict: r.verdict, counts: r.counts } : { format: "v1", sev: severityCounts(answer) };
 }
 
-/** reviewOverview 결과를 TDS Badge HTML 로 만든다. */
+/** reviewOverview 결과를 배지 HTML 로 만든다. */
 export function overviewBadgesHtml(ov) {
   if (ov.format === "v2") {
     const v = ov.verdict && VERDICT[ov.verdict];
@@ -262,7 +268,7 @@ export function overviewBadgesHtml(ov) {
 /** 이스케이프 + 인라인 문법(굵게·코드·심각도 배지)을 적용한 HTML. 한 줄짜리 문자열용. */
 const inlineHtml = (text) => inline(esc(text));
 
-// 항목 본문의 "라벨: 값" 줄은 TDS TableRow(왼쪽 라벨 · 오른쪽 내용)로, 그 밖의 줄은 본문으로 보여 준다.
+// 항목 본문의 "라벨: 값" 줄은 표 행(왼쪽 라벨 · 오른쪽 내용)로, 그 밖의 줄은 본문으로 보여 준다.
 const LABELS = ["설명", "근거", "제안", "이유", "영향", "수정 제안", "권장", "참고"];
 const LABEL_RE = new RegExp("^\\s*(?:[-*+]|\\d+[.)])\\s+(?:\\*\\*|__)?(" + LABELS.map((x) => x.replace(" ", "\\s*")).join("|") + ")(?:\\*\\*|__)?\\s*[:：]\\s*(?:\\*\\*|__)?\\s*(.*)$");
 
@@ -283,28 +289,68 @@ function splitFinding(md) {
   return { title, bold, rows, extra: extra.join("\n").trim() };
 }
 
-/** 발견 항목 한 건(ListRow 모양의 제목 + TableRow 줄들). */
-function findingEl(raw) {
+/**
+ * 발견 항목 한 건(목록 행 모양의 제목 + 표 행 줄들).
+ * ctx.checks(Map 키 → 처리 상태)가 있으면 "처리하기" 버튼을 붙인다.
+ * opts.sev 가 있으면(파일별 보기) 등급 배지를 앞에 둔다.
+ */
+function findingEl(raw, ctx = {}, opts = {}) {
   const t = splitTags(raw);
   const s = splitFinding(t.md);
-  const f = el("div", { class: "finding", "data-persp": t.persp, "data-type": t.type });
-  if (t.persp || t.type) {
-    f.append(el("div", { class: "finding__tags" },
-      t.persp ? el("span", { class: "badge badge--small badge--weak badge--teal" }, t.persp) : null,
-      t.type ? el("span", { class: "badge badge--small badge--weak badge--elephant" }, t.type) : null));
+  const key = findingKey(raw);
+  const f = el("div", { class: "finding", "data-persp": t.persp, "data-type": t.type, "data-key": key });
+  // 머리 줄: 제목(왼쪽) + 처리 버튼(오른쪽), 그 아래 메타 줄(등급 배지 · 관점 · 유형)
+  const head = el("div", { class: "finding__head" },
+    el("div", { class: "finding__title" + (s.bold ? "" : " finding__title--plain"), html: inlineHtml(s.title) }));
+  const meta = [t.persp, t.type].filter(Boolean).join(" · ");
+  const tags = el("div", { class: "finding__tags" },
+    opts.sev ? el("span", { class: `badge badge--small badge--weak badge--${opts.sev.color}` }, opts.sev.title) : null,
+    meta ? el("span", { class: "finding__meta" }, meta) : null);
+  if (ctx.checks) {
+    // 처리 상태 버튼: 누르면 메뉴가 열려 고쳤어요 / 문제 아니에요(오탐) / 나중에 볼게요 중 하나를 고른다.
+    const btn = el("button", { type: "button", class: "btn btn--small btn--weak finding__state", "aria-haspopup": "menu", "aria-expanded": "false" });
+    const paint = () => {
+      const st = ctx.checks.get(key) || "";
+      f.dataset.state = st;
+      f.dataset.done = isDone(st) ? "1" : "0";
+      btn.classList.toggle("btn--primary", st === "fixed");
+      btn.classList.toggle("btn--dark", st !== "fixed");
+      btn.textContent = st ? STATES[st] : "처리하기";
+      btn.setAttribute("aria-label", st ? `처리 상태: ${STATES[st]}. 바꾸려면 누르세요` : "이 지적 처리하기");
+    };
+    btn.addEventListener("click", () => {
+      const cur = ctx.checks.get(key) || "";
+      openMenu(btn, {
+        header: "이 지적은",
+        items: [...Object.entries(STATES).map(([value, label]) => ({ value, label, selected: cur === value })), ...(cur ? [{ value: "", label: "처리 안 한 상태로 되돌리기" }] : [])],
+        onPick: (value) => { if (ctx.onCheck) ctx.onCheck(key, value); paint(); },
+      });
+    });
+    paint();
+    head.append(btn);
   }
-  f.append(el("div", { class: "finding__title" + (s.bold ? "" : " finding__title--plain"), html: inlineHtml(s.title) }));
+  f.append(head);
+  if (tags.children.length) f.append(tags);
+  // 본문: 설명은 줄글, 근거는 작은 라벨 + 값, 제안은 옅은 상자, 그 밖의 라벨은 근거와 같은 모양
+  // 넓은 화면에서는 왼쪽(설명·그 밖의 본문)과 오른쪽(근거·제안)으로 나눠 보여 준다(app.css 의 .finding__body)
+  const text = el("div", { class: "finding__text" }), ref = el("div", { class: "finding__ref" });
   for (const r of s.rows) {
-    f.append(el("div", { class: "table-row" },
-      el("div", { class: "table-row__left" }, r.label),
-      el("div", { class: "table-row__right", html: inlineHtml(r.value).replace(/\n/g, "<br>") })));
+    const kind = r.label === "설명" ? "desc" : /제안|권장/.test(r.label) ? "tip" : "ev";
+    const value = el("div", { class: "table-row__right", html: inlineHtml(r.value).replace(/\n/g, "<br>") });
+    (kind === "desc" ? text : ref).append(el("div", { class: `table-row table-row--${kind}` }, kind === "desc" ? null : el("div", { class: "table-row__left" }, r.label), value));
   }
-  if (s.extra) f.append(el("div", { class: "md", html: mdToHtml(s.extra) }));
+  if (s.extra) text.append(el("div", { class: "md", html: mdToHtml(s.extra) }));
+  if (text.children.length || ref.children.length) {
+    const body = el("div", { class: "finding__body" + (text.children.length && ref.children.length ? " finding__body--split" : "") });
+    if (text.children.length) body.append(text);
+    if (ref.children.length) body.append(ref);
+    f.append(body);
+  }
   return f;
 }
 
-/** TDS SegmentedControl(size small, alignment fluid): role=radiogroup/radio, 흰 썸이 선택 항목으로 미끄러진다. */
-function segmented(items, label, onChange) {
+/** 분할 선택(size small, alignment fluid): role=radiogroup/radio, 흰 썸이 선택 항목으로 미끄러진다. */
+export function segmented(items, label, onChange) {
   const root = el("div", { class: "seg", role: "radiogroup", "aria-label": label });
   const thumb = el("div", { class: "seg__thumb", "aria-hidden": "true" });
   root.append(thumb);
@@ -338,58 +384,194 @@ function segmented(items, label, onChange) {
   return root;
 }
 
-/** 관점별 필터(전체 + 응답에 나온 관점). 고른 관점이 아닌 항목은 숨기고, 비는 등급 묶음도 숨긴다. */
-function filterBar(root, perspectives, counts, total) {
-  const apply = (value) => {
-    root.querySelectorAll(".finding").forEach((f) => { f.hidden = !!value && f.dataset.persp !== value; });
-    root.querySelectorAll(".finding-group").forEach((g) => { g.hidden = !!value && !g.querySelector(".finding:not([hidden])"); });
+/** 탭(size large): role=tablist/tab, 선택 탭 아래에 밑줄이 미끄러진다. 보는 방식 전환에 쓴다. */
+export function tabs(items, label, onChange) {
+  const root = el("div", { class: "tabs", role: "tablist", "aria-label": label });
+  const bar = el("div", { class: "tabs__bar", "aria-hidden": "true" });
+  root.append(bar);
+  const btns = items.map((it, i) => {
+    const b = el("button", { type: "button", class: "tabs__item", role: "tab", "aria-selected": String(i === 0), tabindex: i === 0 ? "0" : "-1" }, it.label);
+    root.append(b);
+    return b;
+  });
+  const place = () => {
+    const b = btns.find((x) => x.getAttribute("aria-selected") === "true");
+    if (!b || !b.offsetWidth) return;
+    bar.style.width = b.offsetWidth + "px";
+    bar.style.transform = `translateX(${b.offsetLeft}px)`;
+    bar.style.opacity = "1";
   };
-  const items = [{ value: "", label: `전체 ${total}` }, ...perspectives.map((x) => ({ value: x, label: `${x} ${counts[x]}` }))];
-  return el("div", { class: "seg-wrap" }, segmented(items, "관점별로 보기", apply));
+  const select = (i, focus) => {
+    btns.forEach((b, j) => { b.setAttribute("aria-selected", String(i === j)); b.tabIndex = i === j ? 0 : -1; });
+    place();
+    if (focus) btns[i].focus();
+    onChange(items[i].value);
+  };
+  btns.forEach((b, i) => {
+    b.addEventListener("click", () => select(i));
+    b.addEventListener("keydown", (e) => {
+      const next = e.key === "ArrowRight" ? (i + 1) % btns.length : e.key === "ArrowLeft" ? (i - 1 + btns.length) % btns.length : null;
+      if (next != null) { e.preventDefault(); select(next, true); }
+    });
+  });
+  if (typeof ResizeObserver === "function") new ResizeObserver(place).observe(root);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(place);
+  return root;
 }
 
-function renderReviewV2(container, r) {
+/**
+ * 새 형식 리뷰를 그린다. ctx(모두 선택): files(변경 파일 목록), checks(Set, "고쳤어요" 표시), onChecksChange(set),
+ * top(요약 위에 둘 노드), onDrawn(발견 사항 영역) — 다시 그릴 때마다 불린다.
+ */
+function renderReviewV2(container, r, ctx = {}) {
   container.className = "review-v2";
   const main = el("div", { class: "review-v2__main" });
   const side = el("aside", { class: "review-v2__side", "aria-label": "결론" });
   if (r.preamble) {
-    main.append(el("div", { class: "notice" }, el("span", { class: "badge badge--small badge--weak badge--yellow" }, "안내"), el("div", { class: "md", style: "padding:0", html: mdToHtml(r.preamble) })));
+    main.append(el("div", { class: "notice" }, el("span", { class: "badge badge--small badge--weak badge--elephant" }, "안내"), el("div", { class: "md", style: "padding:0", html: mdToHtml(r.preamble) })));
   }
+  if (ctx.top) main.append(ctx.top);
   // 요약
-  main.append(el("section", { class: "card", "aria-label": "요약" },
+  main.append(el("section", { class: "card review-card review-card--summary", "aria-label": "요약" },
     el("div", { class: "list-header" }, el("h3", { class: "list-header__title" }, "요약")),
     r.summary ? el("div", { class: "md", html: mdToHtml(r.summary) }) : el("p", { class: "empty" }, r.hasSummary ? "해당 없음" : "응답에 이 항목이 없어요.")));
-  // 발견 사항 — 치명적 / 개선사항 / 사소한 사항 (ListHeader 로 나누고, 묶음 사이는 Border height16)
+  // 발견 사항 — 치명적 / 개선사항 / 사소한 사항 (목록 머리글 로 나누고, 묶음 사이는 구분선 height16)
+  // 보는 방식은 등급별(기본) / 파일별. 관점 필터와 "안 고친 것만"은 두 방식에 똑같이 적용된다.
+  const paths = (ctx.files || []).map((e) => e.path);
   const total = GROUPS.reduce((n, g) => n + r.counts[g.key], 0);
-  const findings = el("section", { class: "card", "aria-label": "발견 사항" },
-    el("div", { class: "list-header" },
-      el("h3", { class: "list-header__title" }, "발견 사항"),
-      el("div", { class: "list-header__right" }, `총 ${total}건`)));
+  const all = [];
+  GROUPS.forEach((g, rank) => r.groups[g.key].forEach((raw) => all.push({ raw, g, rank, key: findingKey(raw), file: primaryFile(raw, paths) })));
+  const checks = ctx.checks || null;
+  const state = { view: "grade", persp: "", open: false, folded: new Set() };
+  const countEl = el("div", { class: "list-header__right" });
+  const updateCount = () => {
+    const done = checks ? all.filter((x) => isDone(checks.get(x.key))).length : 0;
+    const fp = checks ? all.filter((x) => checks.get(x.key) === "fp").length : 0;
+    countEl.textContent = checks && total ? `총 ${total}건 · 처리 ${done}${fp ? `(오탐 ${fp})` : ""}` : `총 ${total}건`;
+  };
+  const findings = el("section", { class: "card review-card review-card--findings", "aria-label": "발견 사항" },
+    el("div", { class: "list-header" }, el("h3", { class: "list-header__title" }, "발견 사항"), countEl));
   if (r.intro) findings.append(el("div", { class: "md", html: mdToHtml(r.intro) }));
+  const body = el("div", { class: "findings-body" });
+  const applyFilters = () => {
+    const filtering = !!state.persp || state.open;
+    body.querySelectorAll(".finding").forEach((f) => { f.hidden = (!!state.persp && f.dataset.persp !== state.persp) || (state.open && f.dataset.done === "1"); });
+    body.querySelectorAll(".finding-group").forEach((g) => { g.hidden = filtering && !g.querySelector(".finding:not([hidden])"); });
+  };
+  const ctxFor = {
+    ...ctx,
+    onCheck: (key, value) => {
+      if (value) checks.set(key, value); else checks.delete(key);
+      if (ctx.onChecksChange) ctx.onChecksChange(checks);
+      updateCount();
+      applyFilters();
+    },
+  };
+  const drawGrade = () => {
+    for (const g of GROUPS) {
+      const items = all.filter((x) => x.g === g);
+      const grp = el("div", { class: `finding-group finding-group--${g.key}` },
+        el("div", { class: "list-header" },
+          el("h4", { class: "list-header__title" }, g.title),
+          el("div", { class: "list-header__right" }, el("span", { class: `badge badge--medium badge--weak badge--${g.color}` }, `${items.length}건`))),
+        el("div", { class: "list-header__desc" }, g.desc));
+      if (items.length) items.forEach((x) => grp.append(findingEl(x.raw, ctxFor)));
+      else grp.append(el("p", { class: "empty" }, "해당 사항 없음"));
+      body.append(grp);
+    }
+  };
+  const drawFiles = () => {
+    const byFile = new Map();
+    for (const x of all) { const k = x.file || ""; if (!byFile.has(k)) byFile.set(k, []); byFile.get(k).push(x); }
+    const groups = [...byFile.entries()].sort((a, b) =>
+      Math.min(...a[1].map((x) => x.rank)) - Math.min(...b[1].map((x) => x.rank)) || b[1].length - a[1].length || String(a[0]).localeCompare(String(b[0])));
+    for (const [file, items] of groups) {
+      const entry = (ctx.files || []).find((e) => e.path === file);
+      const slash = file.lastIndexOf("/");
+      const st = entry ? STATUS_LABEL[entry.status] : null;
+      const folded = state.folded.has(file);
+      const head = el("div", { class: "list-header list-header--toggle", role: "button", tabindex: "0", "aria-expanded": String(!folded) },
+        el("h4", { class: "list-header__title list-header__title--mono" }, file ? (slash >= 0 ? file.slice(slash + 1) : file) : "파일을 특정하지 못한 지적"),
+        el("div", { class: "list-header__right" },
+          st ? el("span", { class: `badge badge--small badge--weak badge--${st[1]}` }, st[0]) : (file ? el("span", { class: "badge badge--small badge--weak badge--elephant" }, "변경 안 됨") : null),
+          el("span", { class: "badge badge--medium badge--weak badge--elephant" }, `${items.length}건`),
+          el("span", { class: "list-header__chevron", "aria-hidden": "true" })));
+      const list = el("div", { class: "file-group__items" });
+      items.sort((a, b) => a.rank - b.rank).forEach((x) => list.append(findingEl(x.raw, ctxFor, { sev: x.g })));
+      const grp = el("div", { class: "finding-group file-group", "data-file": file },
+        head, file && slash >= 0 ? el("div", { class: "list-header__desc" }, file.slice(0, slash)) : null, list);
+      const fold = (on) => {
+        if (on) state.folded.add(file); else state.folded.delete(file);
+        grp.classList.toggle("is-folded", on);
+        head.setAttribute("aria-expanded", String(!on));
+        syncFoldAll();
+      };
+      grp.classList.toggle("is-folded", folded);
+      head.addEventListener("click", () => fold(!state.folded.has(file)));
+      head.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fold(!state.folded.has(file)); } });
+      body.append(grp);
+    }
+    const clean = (ctx.files || []).filter((e) => !byFile.has(e.path));
+    if (clean.length) {
+      const names = clean.slice(0, 6).map((e) => e.path.slice(e.path.lastIndexOf("/") + 1)).join(", ") + (clean.length > 6 ? " 외" : "");
+      body.append(el("p", { class: "empty" }, `지적이 없는 변경 파일 ${clean.length}개: ${names}`));
+    }
+  };
+  // 파일별 보기에서만 쓰는 "모두 접기 / 모두 펼치기" 줄
+  const foldAll = el("button", { type: "button", class: "text-button" });
+  const foldBar = el("div", { class: "fold-bar", hidden: true }, foldAll);
+  function syncFoldAll() {
+    const files = [...body.querySelectorAll(".file-group")].map((g) => g.dataset.file);
+    const allFolded = files.length > 0 && files.every((f) => state.folded.has(f));
+    foldAll.textContent = allFolded ? "모두 펼치기" : "모두 접기";
+    foldAll.dataset.mode = allFolded ? "open" : "close";
+  }
+  foldAll.addEventListener("click", () => {
+    const files = [...body.querySelectorAll(".file-group")].map((g) => g.dataset.file);
+    if (foldAll.dataset.mode === "open") state.folded.clear(); else files.forEach((f) => state.folded.add(f));
+    draw();
+  });
+  const draw = () => {
+    body.replaceChildren();
+    if (state.view === "file") drawFiles(); else drawGrade();
+    foldBar.hidden = state.view !== "file";
+    if (state.view === "file") syncFoldAll();
+    applyFilters();
+    if (ctx.onDrawn) ctx.onDrawn(body);
+  };
   const perspCount = {};
   for (const g of GROUPS) for (const md of r.groups[g.key]) { const p = splitTags(md).persp; if (p) perspCount[p] = (perspCount[p] || 0) + 1; }
   const present = PERSPECTIVES.filter((x) => perspCount[x]);
-  if (present.length > 1) findings.append(filterBar(findings, present, perspCount, total));
-  for (const g of GROUPS) {
-    const items = r.groups[g.key];
-    const grp = el("div", { class: `finding-group finding-group--${g.key}` },
-      el("div", { class: "list-header" },
-        el("h4", { class: "list-header__title" }, g.title),
-        el("div", { class: "list-header__right" }, el("span", { class: `badge badge--medium badge--weak badge--${g.color}` }, `${items.length}건`))),
-      el("div", { class: "list-header__desc" }, g.desc));
-    if (items.length) items.forEach((raw) => grp.append(findingEl(raw)));
-    else grp.append(el("p", { class: "empty" }, "해당 사항 없음"));
-    findings.append(grp);
+  const tools = el("div", { class: "findings-tools" });
+  if (total && paths.length) {
+    tools.append(tabs([{ value: "grade", label: "등급별" }, { value: "file", label: "파일별" }], "보는 방식", (v) => { state.view = v; draw(); }));
   }
+  const filters = el("div", { class: "findings-filters" });
+  if (present.length > 1) {
+    const items = [{ value: "", label: `전체 ${total}` }, ...present.map((x) => ({ value: x, label: `${x} ${perspCount[x]}` }))];
+    filters.append(segmented(items, "관점별로 보기", (v) => { state.persp = v; applyFilters(); }));
+  }
+  if (checks && total) {
+    const only = el("input", { type: "checkbox" });
+    only.addEventListener("change", () => { state.open = only.checked; applyFilters(); });
+    filters.append(el("label", { class: "check-line" },
+      el("span", { class: "check-box" }, only, el("span", { class: "check-box__mark", "aria-hidden": "true" })), el("span", {}, "처리 안 한 것만 보기")));
+  }
+  if (filters.children.length) tools.append(filters);
+  tools.append(foldBar);
+  if (tools.children.length) findings.append(tools);
+  findings.append(body);
+  updateCount();
+  draw();
   main.append(findings);
   if (r.notes) {
-    main.append(el("section", { class: "card", "aria-label": "참고·한계" },
+    main.append(el("section", { class: "card review-card review-card--notes", "aria-label": "참고·한계" },
       el("div", { class: "list-header" }, el("h3", { class: "list-header__title" }, "참고·한계")),
       el("div", { class: "md", html: mdToHtml(r.notes) })));
   }
   // 결론(승인 / 변경 요청)
   const v = r.verdict && VERDICT[r.verdict];
-  side.append(el("section", { class: "card", "aria-label": "결론" },
+  side.append(el("section", { class: "card review-card review-card--verdict", "aria-label": "결론" },
     el("div", { class: "list-header" }, el("h3", { class: "list-header__title" }, "결론"),
       v ? el("span", { class: `badge badge--large badge--fill badge--${v.color}` }, v.label) : null),
     r.conclusion ? el("div", { class: "md", html: mdToHtml(r.conclusion) }) : el("p", { class: "empty" }, "응답에 이 항목이 없어요.")));
@@ -397,7 +579,7 @@ function renderReviewV2(container, r) {
 }
 
 /** answer 를 렌더링해 container 를 채운다. 새 형식(요약·발견 사항·결론)이면 그 모양으로, 아니면 옛 4섹션으로. */
-export function renderAnswer(container, answer) {
+export function renderAnswer(container, answer, ctx = {}) {
   container.replaceChildren();
   container.className = "answer-grid";
   if (!answer || !answer.trim()) {
@@ -405,7 +587,7 @@ export function renderAnswer(container, answer) {
     return;
   }
   const review = parseReview(answer);
-  if (review) { renderReviewV2(container, review); return; }
+  if (review) { renderReviewV2(container, review, ctx); return; }
   const { preamble, sections } = splitSections(answer);
   const block = (title, body, present = true) => {
     const html = body ? mdToHtml(body) : "";
@@ -416,7 +598,7 @@ export function renderAnswer(container, answer) {
     return wrap;
   };
   if (preamble) {
-    container.append(el("div", { class: "notice span-all" }, el("span", { class: "badge badge--small badge--weak badge--yellow" }, "안내"), el("div", { class: "md", style: "padding:0", html: mdToHtml(preamble) })));
+    container.append(el("div", { class: "notice span-all" }, el("span", { class: "badge badge--small badge--weak badge--elephant" }, "안내"), el("div", { class: "md", style: "padding:0", html: mdToHtml(preamble) })));
   }
   if (!Object.keys(sections).length) { // 제목을 못 찾으면 통째로 한 블록
     container.append(block("리뷰 결과", answer));
@@ -427,7 +609,7 @@ export function renderAnswer(container, answer) {
   });
 }
 
-/** contexts 를 BoardRow(접이식)로 만든다. */
+/** contexts 를 접이식 행(접이식)로 만든다. */
 export function renderContexts(container, contexts) {
   container.replaceChildren();
   const d = el("details", { class: "board-row" }, el("summary", {}, `근거 자료 (${contexts.length})`));
@@ -441,10 +623,10 @@ export function renderContexts(container, contexts) {
   container.append(d);
 }
 
-/** trace 를 BoardRow(접이식)로 만든다. */
+/** trace 를 접이식 행(접이식)로 만든다. */
 export function renderTrace(container, trace) {
   container.replaceChildren();
-  const d = el("details", { class: "board-row" }, el("summary", {}, `실행 흔적 (${trace.length}단계)`));
+  const d = el("details", { class: "board-row" }, el("summary", {}, `분석 과정 (${trace.length}단계)`));
   const body = el("div", { class: "board-row__body" });
   if (!trace.length) body.append(el("p", { class: "empty", style: "padding:0" }, "비어 있어요."));
   trace.forEach((t, i) => {

@@ -9,7 +9,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, Callable, TypedDict
 
 from langchain_core.messages import HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
@@ -17,11 +17,11 @@ from langgraph.graph import END, START, StateGraph
 
 from src.diffs import FileDiff, parse_diff, parse_question
 from src.guards import detect_injection, load_rule_ids, mask_secrets, verify_citations
-from src.llm import get_llm, get_text
+from src.llm import get_llm, get_llm_gate, get_text
 from src.schemas import ParsedRequest, ReviewReport
-from src.settings import DATA_DIR, Settings, get_settings
+from src.settings import Settings, get_settings
 from src.tools import make_tools
-from src.tracing import TraceCollector
+from src.tracing import ProgressTracker, TraceCollector
 from src.workspace import Workspace, WorkspaceError, prepare_workspace
 
 # ── 프롬프트 ─────────────────────────────────────────────────────
@@ -135,9 +135,10 @@ class _Run:
 
     def __init__(
         self, llm: Any, retriever: Any, settings: Settings, trace: TraceCollector,
-        workspace_base: Path | None, cancel: threading.Event | None = None,
+        workspace_base: Path | None, cancel: threading.Event | None = None, progress: ProgressTracker | None = None,
     ) -> None:
         self.cancel = cancel
+        self.progress = progress
         self.s = settings
         self._llm = llm
         self._retriever = retriever
@@ -145,7 +146,7 @@ class _Run:
         self.workspace_base = workspace_base
         self.workspace: Workspace | None = None
         self.deadline = time.monotonic() + settings.review_timeout_sec
-        self.rule_ids = load_rule_ids(DATA_DIR)
+        self.rule_ids = load_rule_ids(Path(self.s.knowledge_dir))
         self.secrets = (settings.github_read_token,)
 
     # ── 공통 ──
@@ -175,8 +176,22 @@ class _Run:
     def cfg(self) -> dict[str, Any]:
         return {"callbacks": [self.trace]}
 
+    def _enter_llm(self) -> bool:
+        """모델 동시 호출 자리를 얻는다. 시간 상한·연결 끊김으로 더 기다릴 수 없으면 False. 얻었으면 `get_llm_gate().release()` 로 반납한다."""
+        gate = get_llm_gate(self.s)
+        while not gate.acquire(timeout=1.0):
+            if self.time_left() <= 0:
+                return False
+        return True
+
+    def stage(self, key: str) -> None:
+        """진행 단계를 알린다(`GET /progress/{id}` 용). 추적기가 없으면 아무 일도 하지 않는다."""
+        if self.progress is not None:
+            self.progress.stage(key)
+
     # ── 노드 1: 입력 가드 ──
     def guard_input(self, state: ReviewState) -> ReviewState:
+        self.stage("guard")
         parsed = parse_question(state["question"])
         _, hits = mask_secrets(parsed.diff, self.secrets)
         injection = detect_injection(parsed.diff)
@@ -194,6 +209,7 @@ class _Run:
 
     # ── 노드 2: 작업공간 ──
     def prepare(self, state: ReviewState) -> ReviewState:
+        self.stage("workspace")
         parsed = state["parsed"]
         try:
             ws = prepare_workspace(parsed, self.s, self.workspace_base)
@@ -210,6 +226,7 @@ class _Run:
 
     # ── 노드 3: 묶음 나누기 ──
     def plan_batches(self, state: ReviewState) -> ReviewState:
+        self.stage("plan")
         files, _ = parse_diff(state["parsed"].diff)
         files.sort(key=lambda f: f.path)
         batches: list[list[FileDiff]] = []
@@ -224,6 +241,8 @@ class _Run:
             size += n
         if cur:
             batches.append(cur)
+        if self.progress is not None:
+            self.progress.set_batches(len(batches))
         self.trace.add("plan_batches", f"파일 {len(files)}개", f"{len(batches)}묶음: " + " / ".join(str(len(b)) for b in batches))
         return {"files": files, "batches": batches}
 
@@ -269,16 +288,23 @@ class _Run:
             middleware=[ToolCallLimitMiddleware(run_limit=self.s.tool_call_limit, exit_behavior="continue")],
             name="reviewer",
         )
+        if not self._enter_llm():
+            return {"idx": idx, "files": mine, "notes": "", "ok": False, "why": "시간 상한"}
         try:
             res = agent.invoke({"messages": [HumanMessage(prompt)]}, config={**self.cfg(), "recursion_limit": 80})
             notes = get_text(res["messages"][-1].content).strip()
             ok, why = True, ""
         except Exception as e:  # noqa: BLE001 - 한 묶음 실패가 전체를 막지 않게 한다
             notes, ok, why = "", False, f"{type(e).__name__}"
+        finally:
+            get_llm_gate(self.s).release()
         self.trace.add(f"review_batch {idx + 1}/{count}", mine, notes if ok else f"검토 실패: {why}")
+        if self.progress is not None:
+            self.progress.batch_done()
         return {"idx": idx, "files": mine, "notes": notes, "ok": ok, "why": why}
 
     def review_batches(self, state: ReviewState) -> ReviewState:
+        self.stage("review")
         batches = state["batches"]
         results: list[dict[str, Any]] = []
         ex = ThreadPoolExecutor(max_workers=max(1, self.s.batch_concurrency))
@@ -307,6 +333,7 @@ class _Run:
 
     # ── 노드 5: LCEL 종합(구조화 출력) ──
     def synthesize(self, state: ReviewState) -> ReviewState:
+        self.stage("synthesize")
         results = state["batch_results"]
         notes_text = "\n\n".join(f"### 묶음 {r['idx'] + 1} ({r['files']})\n{r['notes'] or '(검토하지 못함: ' + (r['why'] or '알 수 없음') + ')'}" for r in results)
         prompt = ChatPromptTemplate.from_messages([("system", SYNTH_SYSTEM), ("human", SYNTH_USER)])
@@ -320,6 +347,8 @@ class _Run:
         for attempt in (1, 2):
             if self.time_left() <= 0:
                 break
+            if not self._enter_llm():
+                break
             try:
                 out = chain.invoke(inputs, config=self.cfg())
                 if isinstance(out, ReviewReport):
@@ -327,6 +356,8 @@ class _Run:
                     break
             except Exception as e:  # noqa: BLE001
                 self.trace.add("synthesize", f"시도 {attempt}", f"구조화 실패: {type(e).__name__}")
+            finally:
+                get_llm_gate(self.s).release()
         if report is None:
             # 종합 실패: 결론(verdict_reason 빈 값)은 내지 않고 묶음별 메모만 싣는다
             report = ReviewReport(summary="종합 단계가 끝나지 않아 묶음별 메모를 그대로 싣습니다.", verdict="변경 요청",
@@ -336,6 +367,7 @@ class _Run:
 
     # ── 노드 6: 인용 검증 ──
     def verify(self, state: ReviewState) -> ReviewState:
+        self.stage("verify")
         assert self.workspace is not None
         cleaned, invalid = verify_citations(state["report"], self.workspace.root, self.rule_ids)
         self.trace.add("verify_citations", f"지적 {len(cleaned.findings)}건", f"확인 불가 인용 {len(invalid)}건 제거: {invalid or '없음'}")
@@ -419,24 +451,36 @@ def run_review(
     settings: Settings | None = None,
     workspace_base: Path | None = None,
     cancel: threading.Event | None = None,
+    progress: ProgressTracker | None = None,
+    record: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """`question`("메타 헤더 + 빈 줄 + diff")을 리뷰해 `{answer, contexts, trace}` 를 돌려준다.
 
     어떤 경우에도 세 키를 모두 돌려주며, 비밀 값(서버 토큰 포함)은 마스킹된 상태다.
-    `cancel` 이 설정되면(클라이언트 연결 끊김) 다음 확인 지점에서 중단한다.
+    `cancel` 이 설정되면(클라이언트 연결 끊김) 다음 확인 지점에서 중단한다. `progress` 가 있으면 단계 진행을 알린다.
+    `record(question, answer)` 가 있으면 보고서가 만들어진 리뷰에 한해 끝날 때 호출한다(후속 질문용 보관, 조기 안내는 제외).
     """
     s = settings or get_settings()
-    trace = TraceCollector(secrets=[s.github_read_token])
-    run = _Run(llm, retriever, s, trace, workspace_base, cancel)
+    trace = TraceCollector(secrets=[s.github_read_token], progress=progress)
+    run = _Run(llm, retriever, s, trace, workspace_base, cancel, progress)
     answer = ""
+    reviewed = False
     try:
         out = run.build().invoke({"question": question}, config={"callbacks": [trace]})
         answer = out.get("answer") or "리뷰 결과를 만들지 못했습니다."
+        reviewed = out.get("report") is not None
     except Exception as e:  # noqa: BLE001 - 마지막 방어선: 내부 오류도 응답 형식은 지킨다
         trace.add("error", "run_review", f"{type(e).__name__}")
         answer = f"리뷰 중 내부 오류({type(e).__name__})가 발생해 중단했습니다. 잠시 후 다시 시도해 주세요. 원인을 추측해 리뷰하지 않았습니다."
     finally:
         if run.workspace:
             run.workspace.cleanup()
+        if progress is not None:
+            progress.finish(ok=not answer.startswith("리뷰 중 내부 오류"))
     answer = mask_secrets(answer, [s.github_read_token])[0]
+    if record is not None and reviewed:
+        try:
+            record(question, answer)
+        except Exception as e:  # noqa: BLE001 - 보관 실패가 리뷰 응답을 막지 않게 한다
+            trace.add("record", "후속 질문용 보관", f"실패: {type(e).__name__}")
     return {"answer": answer, "contexts": trace.to_contexts(), "trace": trace.to_trace()}

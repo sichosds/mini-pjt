@@ -26,7 +26,16 @@ export async function fromPicker() {
     if (e && e.name === "AbortError") return null;
     throw e;
   }
-  return nodeFromHandle(handle);
+  const root = nodeFromHandle(handle);
+  root.handle = handle; // 같은 폴더를 다시 읽을 수 있게 호출한 쪽이 저장한다
+  return root;
+}
+
+/** 저장해 둔 폴더 핸들에서 노드 트리를 다시 만든다("폴더 다시 읽기"). */
+export function fromHandle(handle) {
+  const root = nodeFromHandle(handle);
+  root.handle = handle;
+  return root;
 }
 
 function nodeFromHandle(h) {
