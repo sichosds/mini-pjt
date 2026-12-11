@@ -1898,5 +1898,95 @@ class SearchProbeTests(unittest.TestCase):
         self.assertEqual((res["hits"], res["mrr"], len(res["misses"])), (2, 0.5, 1))
 
 
+class AccessReportTests(unittest.TestCase):
+    """접속 리포트: 서버가 쓴 로그를 그대로 집계, 기본 출력에 식별 정보 없음, 값 이스케이프, frontend/ 출력 거부, 로그 불변."""
+
+    def _write_logs(self, s) -> Path:
+        from unittest import mock
+
+        from src.ops.access_log import Identity, log_event
+
+        ua = '<script>alert(1)</script>'
+        rows = [
+            ("2026-12-01T09:10:00+09:00", "visit", Identity("10.0.0.7", ua), {"path": "/"}),
+            ("2026-12-01T09:12:00+09:00", "query", Identity("10.0.0.7", ua, "kimdev@corp.local", "김개발"),
+             {"repo_url": "https://user:pw@ghe.corp/team/app.git", "branch": "<b>feat</b>", "files": 3, "elapsed_sec": 60.0,
+              "outcome": "done", "verdict": "변경 요청", "findings": {"치명적": 2, "개선사항": 1, "사소한 사항": 0}, "llm_model": "m"}),
+            ("2026-12-02T14:00:00+09:00", "query", Identity("10.0.0.8", ua, "leedev@corp.local", "이개발"),
+             {"repo_url": "https://ghe.corp/team/app", "branch": "main", "files": 40, "elapsed_sec": 900.0, "outcome": "done",
+              "verdict": "승인", "findings": {"치명적": 0, "개선사항": 1, "사소한 사항": 1}}),
+            ("2026-12-02T14:05:00+09:00", "query", Identity("10.0.0.8"), {"files": 2, "elapsed_sec": 3.0, "outcome": "notice"}),
+            ("2026-12-02T15:00:00+09:00", "followup", Identity("10.0.0.7", ua, "kimdev@corp.local", "김개발"), {"reason": "ok", "status": 200, "elapsed_sec": 30.0}),
+            ("2026-12-02T15:01:00+09:00", "followup", Identity("10.0.0.7"), {"reason": "injection", "status": 200}),
+            ("2026-12-02T15:02:00+09:00", "rate_limited", Identity("10.0.0.9"), {"path": "/query", "retry_after_sec": 30}),
+            ("2026-12-09T10:00:00+09:00", "query", Identity("10.0.0.7"), {"files": 1, "elapsed_sec": 10.0, "outcome": "done"}),  # 기간 밖
+        ]
+        flags = mock.patch("src.ops.access_log.live_env", side_effect=lambda n, d="": "true" if n == "ACCESS_LOG_ENABLED" else d)
+        for ts, ev, ident, fields in rows:
+            day = ts[:10]
+            with flags, mock.patch("src.ops.access_log.now_iso", return_value=ts), \
+                    mock.patch("src.ops.access_log.datetime") as dt:
+                dt.now.return_value.strftime.return_value = day
+                log_event(ev, ident, s, **fields)
+        log_dir = Path(s.log_dir)
+        with (log_dir / "access-2026-12-02.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write("{깨진 줄\n")
+        return log_dir
+
+    def test_report_counts_and_privacy(self) -> None:
+        from datetime import date
+
+        from src.ops.access_report import build_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            s = _log_settings(tmp)
+            log_dir = self._write_logs(s)
+            before = {p.name: p.read_bytes() for p in log_dir.glob("*.jsonl")}
+            path, st, data = build_report(date(2026, 12, 1), date(2026, 12, 3), settings=s)
+            self.assertEqual(st["events"], {"visit": 1, "query": 3, "followup": 2, "rate_limited": 1})
+            self.assertEqual(data.bad, 1)
+            self.assertEqual(dict(st["outcomes"]), {"done": 2, "notice": 1})
+            self.assertEqual(st["change_rate"], 0.5)
+            self.assertEqual(st["findings_avg"]["치명적"], 1.0)
+            self.assertEqual(st["buckets"][0][2]["n"], 1)  # 1~5개 파일: 완성된 리뷰 1건(안내 응답 제외)
+            self.assertEqual(st["buckets"][2][2]["max"], 900.0)
+            self.assertEqual(dict(st["repos"]), {"ghe.corp/team/app": 2, "(없음)": 1})  # 주소의 user:pw 는 버린다
+            self.assertEqual(st["blocked"], 1)
+            html = path.read_text(encoding="utf-8")
+            self.assertTrue(path.is_relative_to(log_dir / "reports"))
+            for leaked in ("10.0.0.7", "kimdev", "김개발", "user:pw", FAKE_TOKEN, "<script>", "<b>feat"):
+                self.assertNotIn(leaked, html)
+            self.assertIn("&lt;b&gt;feat&lt;/b&gt;", html)  # 요청자가 보낸 값은 이스케이프해서 보인다
+            self.assertNotRegex(html, r"<script|https?://|@import|<link")  # 외부 자원·스크립트 없음
+            self.assertEqual(before, {p.name: p.read_bytes() for p in log_dir.glob("*.jsonl")})  # 로그는 그대로
+
+            _, st, _ = build_report(date(2026, 12, 1), date(2026, 12, 3), Path(tmp) / "u.html", by_user=True, settings=s)
+            html = (Path(tmp) / "u.html").read_text(encoding="utf-8")
+            self.assertIn("ki***v@corp.local", html)
+            self.assertIn("10.0.0.*", html)
+            self.assertNotIn("kimdev@", html)
+            self.assertNotIn("10.0.0.7", html)
+            _, st, _ = build_report(date(2026, 12, 1), date(2026, 12, 3), Path(tmp) / "r.html", by_user=True, raw_identity=True, settings=s)
+            self.assertIn("kimdev@corp.local", (Path(tmp) / "r.html").read_text(encoding="utf-8"))
+
+    def test_refuses_public_folder_and_bad_range(self) -> None:
+        from datetime import date
+
+        from src.core.settings import FRONTEND_DIR
+        from src.ops.access_report import build_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            s = _log_settings(tmp)
+            for bad in (FRONTEND_DIR / "report.html", FRONTEND_DIR / "sub" / "x.html", Path(tmp) / "report.txt"):
+                with self.assertRaises(ValueError):
+                    build_report(date(2026, 12, 1), date(2026, 12, 2), bad, settings=s)
+            with self.assertRaises(ValueError):
+                build_report(date(2026, 12, 2), date(2026, 12, 1), settings=s)
+            path, st, data = build_report(date(2026, 12, 1), date(2026, 12, 2), settings=s)  # 로그 폴더가 없어도 빈 리포트
+            self.assertEqual((st["events"], data.files), ({}, []))
+            self.assertTrue(path.exists())
+            self.assertFalse((FRONTEND_DIR / "report.html").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
