@@ -89,6 +89,27 @@ def _outline(text: str, level: int) -> tuple[str, list[tuple[str, str]]]:
     return "\n".join(intro), [(h, "\n".join(b)) for h, b in sections]
 
 
+def heading_lines(text: str) -> list[tuple[int, int, str]]:
+    """문서의 제목 줄을 [(줄 번호(0부터), 단계(`#` 개수), 제목 글)] 로 돌려준다. frontmatter·코드 블록 안의 `#` 는 제목이 아니다.
+
+    `load_chunks` 와 같은 기준으로 제목을 찾으므로, 점검기·규칙 ID 부여기가 적재와 어긋나지 않는다.
+    """
+    lines = text.splitlines()
+    m = _FRONT.match(text)
+    start = text[: m.end()].count("\n") if m else 0
+    out: list[tuple[int, int, str]] = []
+    in_fence = False
+    for i in range(start, len(lines)):
+        line = lines[i]
+        if _FENCE.match(line):
+            in_fence = not in_fence
+            continue
+        h = None if in_fence else re.match(r"^(#{1,6})\s+(.+?)\s*$", line)
+        if h:
+            out.append((i, len(h.group(1)), h.group(2)))
+    return out
+
+
 def _clean_wikilinks(text: str) -> tuple[str, list[str]]:
     """`[[문서|표시]]` 를 표시 글로, `[[문서]]` 를 문서 이름으로 바꾸고 연결된 문서 이름을 모은다. 코드 블록은 건드리지 않는다."""
     links: list[str] = []
@@ -195,7 +216,7 @@ def load_chunks(data_dir: Path | str | None = None, rule_prefixes: tuple[str, ..
             entries += [("개요", "개요", part, "", "page", title) for _, part in _split_long("개요", intro_body, limit)]
         for head, body in sections:
             head = head.strip()
-            if not head:
+            if not head or not body.strip():  # 제목만 있는 섹션(소제목을 `##` 로 승격한 뒤 남은 부모 등)은 근거가 없어 조각으로 만들지 않는다
                 continue
             m = _RULE_HEADING.match(head)
             rule_id, rule_title = (m.group(1), m.group(2).strip()) if m else ("", head)
@@ -329,6 +350,43 @@ def knowledge_report(data_dir: Path | str | None = None, rule_prefixes: tuple[st
     }
 
 
+def diff_chunks(old: dict[str, str], by_id: dict[str, Document]) -> tuple[list[str], list[str], list[str]]:
+    """벡터DB 에 있는 조각(`{id: 본문}`)과 지금 문서의 조각을 비교해 (새로 생긴 id, 본문이 바뀐 id, 사라진 id)를 돌려준다."""
+    added = [i for i in by_id if i not in old]
+    changed = [i for i in by_id if i in old and old[i] != by_id[i].page_content]
+    removed = [i for i in old if i not in by_id]
+    return added, changed, removed
+
+
+def preview_sync(settings: Settings | None = None, chroma_dir: Path | str | None = None, collection: str | None = None) -> dict[str, Any]:
+    """`sync_knowledge` 를 돌리면 무엇이 바뀔지 **임베딩 호출 없이** 미리 센다(벡터DB 는 읽기만 하고 만들지도 않는다).
+
+    반환: {"mode": full|incremental|unchanged, "added", "updated", "removed", "unchanged", "chunks"}.
+    벡터DB·컬렉션이 아직 없으면 mode=full(전체 적재 예정)이다.
+    """
+    import chromadb
+
+    s = settings or get_settings()
+    chroma_dir = Path(chroma_dir) if chroma_dir is not None else Path(s.chroma_dir)
+    collection = collection or collection_name(s)
+    by_id = {d.metadata["doc_id"]: d for d in load_chunks(Path(s.knowledge_dir), s.knowledge_rule_prefixes)}
+    full = {"mode": "full", "added": len(by_id), "updated": 0, "removed": 0, "unchanged": 0, "chunks": len(by_id)}
+    if not (chroma_dir / f"{collection}.fingerprint").exists() or not (chroma_dir / "chroma.sqlite3").exists():
+        return full
+    client = chromadb.PersistentClient(path=str(chroma_dir))
+    try:
+        col = client.get_collection(collection)
+    except Exception:  # noqa: BLE001 - 컬렉션이 없으면(이름이 바뀐 임베딩 모델 등) 처음 적재와 같다
+        return full
+    got = col.get(include=["documents"])
+    if not got["ids"]:
+        return full
+    added, changed, removed = diff_chunks(dict(zip(got["ids"], got["documents"])), by_id)
+    mode = "incremental" if (added or changed or removed) else "unchanged"
+    return {"mode": mode, "added": len(added), "updated": len(changed), "removed": len(removed),
+            "unchanged": len(by_id) - len(added) - len(changed), "chunks": len(by_id)}
+
+
 def sync_knowledge(
     settings: Settings | None = None,
     embeddings: Any = None,
@@ -361,10 +419,7 @@ def sync_knowledge(
         return {"mode": "full", "added": len(by_id), "updated": 0, "removed": 0, "unchanged": 0, "chunks": len(by_id)}
 
     got = store.get(include=["documents"])
-    old = dict(zip(got["ids"], got["documents"]))
-    added = [i for i in by_id if i not in old]
-    changed = [i for i in by_id if i in old and old[i] != by_id[i].page_content]
-    removed = [i for i in old if i not in by_id]
+    added, changed, removed = diff_chunks(dict(zip(got["ids"], got["documents"])), by_id)
     if removed:
         store.delete(ids=removed)
     todo = [by_id[i] for i in added + changed]
@@ -384,15 +439,23 @@ def get_retriever(
     settings: Settings | None = None,
 ) -> Any:
     """BM25(0.3) + 벡터(0.7) 하이브리드 검색기를 만든다. 각 검색기는 상위 `pool` 개를 가져와 합친다."""
+    s = settings or get_settings()
+    store = build_vectorstore(embeddings, chroma_dir, rebuild=rebuild, settings=s)
+    return make_hybrid(store, load_chunks(Path(s.knowledge_dir), s.knowledge_rule_prefixes), pool)
+
+
+HYBRID_WEIGHTS = (0.3, 0.7)  # (BM25, 벡터)
+
+
+def make_hybrid(store: Any, docs: list[Document], pool: int = 6) -> Any:
+    """이미 열린 벡터 저장소와 조각 목록으로 BM25(0.3) + 벡터(0.7) 하이브리드 검색기를 조립한다(적재는 하지 않는다)."""
     from langchain_classic.retrievers import EnsembleRetriever
     from langchain_community.retrievers import BM25Retriever
 
-    s = settings or get_settings()
-    store = build_vectorstore(embeddings, chroma_dir, rebuild=rebuild, settings=s)
-    bm25 = BM25Retriever.from_documents(load_chunks(Path(s.knowledge_dir), s.knowledge_rule_prefixes), preprocess_func=tokenize)
+    bm25 = BM25Retriever.from_documents(docs, preprocess_func=tokenize)
     bm25.k = pool
     vector = store.as_retriever(search_kwargs={"k": pool})  # k 는 search_kwargs 로 넘겨야 적용된다
-    return EnsembleRetriever(retrievers=[bm25, vector], weights=[0.3, 0.7])
+    return EnsembleRetriever(retrievers=[bm25, vector], weights=list(HYBRID_WEIGHTS))
 
 
 def main() -> None:

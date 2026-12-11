@@ -94,6 +94,48 @@ def show(result: dict, via: str) -> int:
     return 0
 
 
+def prepare(args: argparse.Namespace) -> int | None:
+    """적재 전 단계: (설정돼 있으면) 규칙 ID 자동 부여 → 지식 문서 점검 → (`--dry-run` 이면) 미리보기.
+
+    적재를 계속하면 None, 여기서 끝내야 하면 종료 코드를 돌려준다.
+    """
+    try:
+        from src.core.settings import get_settings
+        from src.ops.knowledge_lint import format_report, lint_knowledge
+
+        s = get_settings()
+    except Exception as e:  # noqa: BLE001 - 설정을 못 읽으면 기존 동작(적재)으로 넘어간다
+        print(f"점검을 건너뜁니다(설정을 읽지 못함: {type(e).__name__})")
+        return None
+    if s.knowledge_source_dir and not args.skip_ids:
+        if args.dry_run:
+            print(f"규칙 ID 부여 단계는 미리보기에서 건너뜁니다(원본 {s.knowledge_source_dir}). 미리 보려면 scripts/assign_rule_ids.py --dry-run")
+        else:
+            from src.ops.rule_ids import assign_rule_ids, format_summary
+
+            print(f"규칙 ID 자동 부여: {s.knowledge_source_dir} → {s.knowledge_dir}")
+            try:
+                print(format_summary(assign_rule_ids(s.knowledge_source_dir, s.knowledge_dir, s)) + "\n")
+            except ValueError as e:
+                print(f"실패: {e}")
+                return 1
+            except Exception as e:  # noqa: BLE001 - 반쯤 정제된 상태로 적재하지 않는다
+                print(f"규칙 ID 부여에 실패해 적재하지 않습니다({type(e).__name__}). `python -m src.ops.doctor` 로 LLM 설정을 점검하거나 --skip-ids 로 건너뛰세요")
+                return 1
+    result = lint_knowledge(Path(s.knowledge_dir), s)
+    print(format_report(result, 15) + "\n")
+    if result["errors"] and not args.force:
+        print("점검 오류가 있어 적재하지 않습니다. 문서를 고치거나, 그래도 적재하려면 --force 를 주세요")
+        return 1
+    if args.dry_run:
+        from scripts.lint_knowledge import describe_preview
+        from src.retriever import preview_sync
+
+        print(describe_preview(preview_sync(s)))
+        return 0
+    return None
+
+
 def main() -> int:
     """명령줄 진입점."""
     for stream in (sys.stdout, sys.stderr):
@@ -104,8 +146,15 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="지식 문서(RAG)를 최신으로 반영한다.")
     ap.add_argument("--url", default=DEFAULT_URL, help="서버 주소(기본 http://127.0.0.1:8000)")
     ap.add_argument("--direct", action="store_true", help="서버를 거치지 않고 직접 적재한다(서버가 꺼져 있을 때만)")
+    ap.add_argument("--dry-run", action="store_true", help="점검과 '바뀔 조각 수' 미리보기만 하고 적재하지 않는다(임베딩·LLM 호출 없음)")
+    ap.add_argument("--force", action="store_true", help="점검 오류(규칙 ID 중복 등)가 있어도 적재한다")
+    ap.add_argument("--skip-ids", action="store_true", help="KNOWLEDGE_SOURCE_DIR 가 있어도 규칙 ID 자동 부여를 건너뛴다")
     args = ap.parse_args()
     url = args.url.rstrip("/")
+
+    rc = prepare(args)
+    if rc is not None:
+        return rc
 
     if not args.direct and server_is_up(url):
         print(f"서버({url})에 지식 문서 갱신을 요청합니다. 문서가 많으면 시간이 걸립니다…")

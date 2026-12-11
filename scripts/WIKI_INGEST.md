@@ -11,7 +11,10 @@
 | 위키를 처음 적재 / 위키가 바뀐 뒤 최신화 | `scripts/reindex.bat`(Windows, 더블클릭) 또는 `sh scripts/reindex.sh` |
 | 서버가 켜져 있을 때 | 위 실행기가 서버에 갱신을 요청한다(서버 재시작 불필요) |
 | 서버가 꺼져 있을 때 | 위 실행기가 직접 벡터DB 에 적재한다(서버는 다음에 켤 때 그 결과를 쓴다) |
-| 어떤 문서가 어떻게 조각났는지 보기 | `python -m src.retriever --query "검색어" -k 5` |
+| 위키에 규칙 ID 가 없을 때 | `.env` 에 `KNOWLEDGE_SOURCE_DIR=<원본 위키>`, `KNOWLEDGE_DIR=<정제본 폴더>` → reindex 가 ID 를 자동 부여한 뒤 적재(§4-1) |
+| 적재 전에 문서 점검 / 바뀔 조각 수 미리보기 | `python scripts/lint_knowledge.py [--dry-run]` (reindex 도 적재 전에 자동 점검) |
+| 어떤 조각이 검색되는지 보기 | `scripts/search_probe.bat`(더블클릭) 또는 `python scripts/search_probe.py "검색어" -k 5` (벡터DB 읽기 전용) |
+| 어떤 문서가 어떻게 조각났는지 보기 | `python -m src.retriever --query "검색어" -k 5` (주의: 문서가 바뀌었으면 컬렉션을 다시 만든다. 서버가 떠 있을 때는 search_probe 를 쓴다) |
 | 설정·모델·임베딩 점검 | `python -m src.ops.doctor` |
 
 위키 폴더는 `.env` 의 `KNOWLEDGE_DIR` 로 지정한다. 상대 경로는 프로젝트 루트 기준이다.
@@ -24,7 +27,10 @@
 | `src/guards.py` | `load_rule_ids` — 인용 검증용 문서 id 집합. `load_chunks` 와 같은 로더를 쓴다 |
 | `src/api.py` | `POST /admin/reindex` (서버 PC 에서만 호출 가능), 검색기를 바꿔 끼운다 |
 | `src/core/settings.py` | 지식 문서 설정 항목 |
-| `scripts/reindex.py` / `.bat` / `.sh` | 갱신 실행기 |
+| `scripts/reindex.py` / `.bat` / `.sh` | 갱신 실행기(ID 부여 → 점검 → 적재) |
+| `src/ops/rule_ids.py`, `scripts/assign_rule_ids.py` | 규칙 ID 자동 부여 |
+| `src/ops/knowledge_lint.py`, `scripts/lint_knowledge.py` | 지식 문서 점검·적재 미리보기 |
+| `scripts/search_probe.py` / `.bat` | 검색 확인(hit@k·MRR) |
 | `evaluation/test_guardrails.py` | 시험: `WikiLoaderTests`, `KnowledgeSyncTests`, `AdminReindexEndpointTests`, `KnowledgeDirTests` |
 
 ## 3. 적재 규칙 (`load_chunks`)
@@ -79,6 +85,24 @@
 - `POST /admin/reindex` 는 **서버와 같은 PC(루프백)** 에서 온 요청만 받는다. `X-Forwarded-For`·`Forwarded` 헤더가 붙은 요청은 403, 이미 갱신 중이면 409, 실패하면 500(예외 내용은 응답에 싣지 않음). 다른 PC 에서 갱신하려면 서버 PC 에 접속해 실행한다.
 - 실행기 옵션: `python scripts/reindex.py [--url http://127.0.0.1:8000] [--direct]`. `--direct` 는 서버를 거치지 않고 적재하므로 **서버가 꺼져 있을 때만** 쓴다(서버가 켜진 채 직접 적재하면 같은 벡터DB 파일을 두 프로세스가 쓴다). 서버 주소는 환경 변수 `REINDEX_URL` 로도 줄 수 있다.
 
+- 실행기는 적재 전에 ① 규칙 ID 자동 부여(설정 시) ② 점검을 한다. 점검 **오류**(규칙 ID 중복, UTF-8 아닌 파일)가 있으면 적재하지 않는다(`--force` 로 무시). `--dry-run` 은 점검과 "바뀔 조각 수"만 보여 주고 임베딩·LLM 을 부르지 않는다. `--skip-ids` 는 ID 부여 단계를 건너뛴다.
+
+## 4-1. 규칙 ID 자동 부여 (`src/ops/rule_ids.py`)
+
+사내 위키에 `## CR-SQL-001 제목` 같은 규칙 ID 가 없을 때 쓴다. 사람 확인 없이 LLM 이 정하고 코드가 검증한다.
+
+- **흐름**: 원본 위키(`KNOWLEDGE_SOURCE_DIR`)를 읽어 → 파일마다 LLM 이 종류(`CR` 코딩 규칙 / `FD` 기능·업무 문서)·영역 코드(영문 대문자 2~3자)·섹션별 부여 여부를 정하고 → 제목 줄에 ID 를 붙인 정제본을 `KNOWLEDGE_DIR` 에 쓴다. 두 폴더는 달라야 하고 서로 안에 있으면 안 된다.
+- **무엇을 바꾸나**: 제목 줄만. `## 결재선` → `## FD-APV-001 결재선`. `##` 아래 `###` 소제목들이 서로 독립된 규칙이면 `## FD-APV-002 본인 결재 금지` 처럼 `##` 로 승격한다. `##` 가 없는 문서는 `# 제목` 다음 줄에 `## FD-HR-001 제목` 한 줄을 끼워 넣는다. 본문은 바꾸지 않고, 쓰기 전에 "제목 줄 말고는 원본과 같다"를 검사한다(다르면 그 파일은 쓰지 않음).
+- **ID 를 안 주는 섹션**: 개요·목차·변경 이력·참고 링크·작성자 정보, 본문이 없는 섹션(승격하고 남은 묶음 제목 포함).
+- **ID 는 안정적이다**: `정제본/.rule_ids.json` 에 기록한다. 다시 돌리면 같은 섹션(같은 제목, 또는 제목이 바뀌었어도 같은 본문)은 같은 ID 를 쓰고 **LLM 은 새 섹션이 생긴 파일만** 부른다(바뀐 게 없으면 LLM 호출 0회). 사라진 섹션의 ID 는 폐기로 남기고 번호를 다시 쓰지 않는다. 원본에서 사라진 파일은 정제본에서도 지운다(이 도구가 만든 파일만).
+- **원본에 이미 ID 가 있으면** 그대로 둔다. 같은 ID 가 두 곳에 있으면 파일 이름순 첫 번째가 유지하고 나머지는 새 번호를 받는다(결과에 "ID 충돌로 새 번호"로 나온다).
+- **LLM 이 실패하거나** 형식이 틀린 답(영역 코드 형식 위반 등)을 주면 그 파일은 기본 규칙(파일 이름 접두사로 종류, 파일 이름 영문 머리글자로 영역 — 없으면 `GEN`, 개요류 말고 모든 `##` 에 부여)으로 처리하고 결과에 남긴다.
+- **문서는 데이터로만** 다룬다: 요청마다 무작위 구분자로 감싸고, 문서 속 지시문은 따르지 않게 한다(정책 2).
+- **결과**: 요약은 화면에, 섹션별(경로·줄·제목·ID·처리·근거·판단 주체)은 `정제본/.rule_ids_report.csv`(UTF-8 BOM, 엑셀로 열림).
+- **직접 실행**: `python scripts/assign_rule_ids.py [--src <원본>] [--out <정제본>] [--dry-run] [--no-llm]`. `--dry-run` 은 LLM 은 부르지만 아무것도 쓰지 않는다.
+- **주의**: ID 를 처음 붙이면 조각 제목이 바뀌므로 모든 조각이 한 번 다시 임베딩되고 `doc_id` 가 `경로#제목` 에서 `경로#FD-APV-001` 로 바뀐다(이미 보관된 리뷰 .md 의 옛 인용과는 맞지 않는다). ID 형식은 `CR|FD-영문2~3자-숫자3자리` 이고 영역마다 999번까지다.
+- **검증 범위**: 샘플 위키(하위 폴더·frontmatter·`###` 위주 섹션·`##` 없는 문서·원본 ID·문서 속 지시문)로 실제 Bedrock 모델에서 확인했다. 실제 사내 위키로는 검증하지 못했다.
+
 ### 실행기 출력 읽는 법
 ```
 [서버 반영] 바뀐 부분만 반영
@@ -125,4 +149,4 @@
 ```powershell
 python -X utf8 -m unittest evaluation.test_guardrails
 ```
-위키 적재와 직접 관련된 시험: `WikiLoaderTests`(하위 폴더·제외·frontmatter·링크·코드 블록·`##` 없는 문서·긴 문서·인용 id), `KnowledgeSyncTests`(증분 갱신·살아 있는 핸들 유지·삭제 반영·제목 중복), `AdminReindexEndpointTests`(루프백 외 403·동시 실행 409·실패 시 내용 미노출), `KnowledgeDirTests`(기존 `data/` 42조각 유지).
+규칙 ID·점검·검색 확인 시험: `KnowledgeLintTests`, `PreviewSyncTests`, `RuleIdAssignTests`, `SearchProbeTests`. 위키 적재와 직접 관련된 시험: `WikiLoaderTests`(하위 폴더·제외·frontmatter·링크·코드 블록·`##` 없는 문서·긴 문서·인용 id), `KnowledgeSyncTests`(증분 갱신·살아 있는 핸들 유지·삭제 반영·제목 중복), `AdminReindexEndpointTests`(루프백 외 403·동시 실행 409·실패 시 내용 미노출), `KnowledgeDirTests`(기존 `data/` 42조각 유지).

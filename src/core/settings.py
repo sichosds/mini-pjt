@@ -116,6 +116,7 @@ class Settings:
     git_auth_mode: str = "basic"  # "basic" | "bearer" | "none"
     git_auth_user: str = "x-access-token"
     knowledge_dir: str = str(DATA_DIR)
+    knowledge_source_dir: str = ""  # 규칙 ID 없는 원본 위키. 설정하면 reindex 가 먼저 ID 를 부여해 knowledge_dir(정제본)에 쓴다
     knowledge_rule_prefixes: tuple[str, ...] = ("coding_rules_", "api_conventions")
     knowledge_recursive: bool = True  # 하위 폴더까지 읽는다(위키는 폴더로 나뉜다)
     knowledge_exclude_files: tuple[str, ...] = ("readme.md", "index.md", "log.md", "claude.md", "agents.md")  # 지식이 아닌 파일(소문자 비교)
@@ -180,6 +181,7 @@ def load_settings() -> Settings:
         git_auth_mode=(env("GIT_AUTH_MODE") or "basic").strip().lower(),
         git_auth_user=(env("GIT_AUTH_USER") or "x-access-token").strip(),
         knowledge_dir=resolve_path(env("KNOWLEDGE_DIR") or "", DATA_DIR),
+        knowledge_source_dir=resolve_path(env("KNOWLEDGE_SOURCE_DIR") or "", Path("")) if (env("KNOWLEDGE_SOURCE_DIR") or "").strip() else "",
         knowledge_rule_prefixes=_csv(env("KNOWLEDGE_RULE_PREFIXES"), ("coding_rules_", "api_conventions")),
         knowledge_recursive=_bool(env("KNOWLEDGE_RECURSIVE"), True),
         knowledge_exclude_files=tuple(x.lower() for x in _csv(env("KNOWLEDGE_EXCLUDE_FILES"), ("readme.md", "index.md", "log.md", "claude.md", "agents.md"))),

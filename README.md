@@ -152,6 +152,9 @@ python scripts/reindex.py            # 위 실행기와 같다(--url 로 서버 
 - 결과에 읽은 문서 파일 수·제외한 파일 수·조각 수·새로/수정/삭제 수가 나오고, **내용이 비어 조각이 하나도 안 나온 파일**을 알려 줍니다.
 - 서버의 `POST /admin/reindex` 는 **서버와 같은 PC 에서 온 요청만** 받습니다(프록시를 거친 요청 거절). 로그인이 없는 서비스라 임베딩 비용이 드는 작업을 아무나 시키지 못하게 한 것입니다. 다른 PC 에서 갱신하려면 서버 PC 에 접속해 실행하세요. 같은 PC 에 리버스 프록시를 두면 외부 요청도 루프백으로 보일 수 있으므로 `.env` 에 `ADMIN_KEY` 를 설정하세요(설정하면 `X-Admin-Key` 헤더가 맞아야 하며, 실행기는 `.env` 의 값을 자동으로 보냅니다).
 - 같은 파일에 같은 `##` 제목이 두 번 있으면 둘째부터 `제목 (2)` 처럼 번호를 붙여 구분합니다.
+- **적재 전 점검**: 실행기는 먼저 지식 문서를 점검하고 규칙 ID 중복·UTF-8 아닌 파일 같은 오류가 있으면 멈춥니다(`--force` 로 무시). `--dry-run` 은 임베딩 없이 "새로·수정·삭제될 조각 수"만 보여 줍니다. 점검만 따로: `python scripts/lint_knowledge.py [--dry-run]`.
+- **규칙 ID 자동 부여**: 사내 위키에 `## CR-SQL-001 제목` 같은 규칙 ID 가 없으면 `.env` 에 `KNOWLEDGE_SOURCE_DIR=<원본 위키>` 를 두고 `KNOWLEDGE_DIR` 를 별도 정제본 폴더로 지정하세요. reindex 가 적재 전에 LLM 으로 섹션마다 ID 를 매겨 정제본을 만듭니다(사람 확인 없음). 원본은 읽기만 하고 본문은 바꾸지 않으며(제목 줄만), 한 번 준 ID 는 다시 돌려도 유지됩니다(`정제본/.rule_ids.json`). 섹션별 결과는 `정제본/.rule_ids_report.csv`. 직접 실행: `python scripts/assign_rule_ids.py [--src … --out …] [--dry-run] [--no-llm]`.
+- **검색 확인**: `scripts/search_probe.bat`(더블클릭 후 질문 입력) 또는 `python scripts/search_probe.py "질문" [-k 5]` — 상위 조각과 BM25·벡터 순위를 보여 줍니다. `--file probes.csv`(question,expected) 로 hit@k·MRR 을 셉니다. 벡터DB 는 읽기만 합니다.
 - 남은 한계: ① 사내 모델이 도구 호출·구조화 출력을 지원하지 않으면 이 서비스는 동작하지 않습니다(`doctor` 로 사전 확인). ② 임베딩 모델을 바꾸면 처음 한 번 문서를 새 컬렉션에 다시 적재합니다(예전 컬렉션은 그대로 남음). ③ git 메일·이름은 폴더의 `.git/config` 에서 요청자가 보낸 값이라 위조될 수 있습니다(IP 와 함께 구분용). 프록시 뒤에서는 `TRUST_PROXY_HEADERS` 를 맞춰야 IP 가 정확합니다. ④ 보관 `.md` 에는 코드와 대화가 평문으로 남으므로 서버·폴더 접근을 통제하세요. ⑤ 요청 본문은 10MB(`MAX_REQUEST_BYTES`), 접속 IP 당 분당 리뷰 10건·후속 질문 20건(`RATE_LIMIT_*`)으로 제한합니다. 프록시 뒤에서 모든 요청이 한 IP 로 보이면 `TRUST_PROXY_HEADERS=true` 를 맞추세요.
 
 ## RAGAS 평가 결과
