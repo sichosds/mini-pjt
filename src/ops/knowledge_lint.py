@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from src.core.settings import Settings, get_settings
-from src.retriever import _WIKILINK, _RULE_HEADING, _outline, _split_frontmatter, heading_lines, iter_knowledge_files
+from src.retriever import _WIKILINK, _RULE_HEADING, _outline, _split_frontmatter, apply_speculation, heading_lines, iter_knowledge_files
 
 # 규칙 ID 를 쓰려 한 것 같지만 형식(`CR-SQL-001`)이 맞지 않는 제목: `CR-SQL-1`, `cr-sql-001`, `[CR-SQL-001]`, `FD_AP_001`
 _ID_LIKE = re.compile(r"^\[?([A-Za-z]{2,4})[-_]([A-Za-z]{2,4})[-_](\d{1,4})\]?(?=\s|$|[.:)\]])")
@@ -33,7 +33,7 @@ def lint_knowledge(root: Path | str | None = None, settings: Settings | None = N
     s = settings or get_settings()
     root = Path(root) if root is not None else Path(s.knowledge_dir)
     issues: list[dict[str, Any]] = []
-    stats = {"files": 0, "sections": 0, "with_id": 0, "without_id": 0}
+    stats = {"files": 0, "sections": 0, "with_id": 0, "without_id": 0, "speculations": 0, "stale_pages": 0}
     if not root.is_dir():
         return {"errors": [_issue("error", "no_dir", str(root), "지식 폴더가 없습니다")], "warnings": [], "stats": stats}
 
@@ -70,6 +70,11 @@ def _lint_file(rel: str, raw: str, s: Settings, id_where: dict[str, list[str]], 
     out: list[dict[str, Any]] = []
     heads = heading_lines(raw)
     meta, text = _split_frontmatter(raw)
+    stats["speculations"] += apply_speculation(text, "keep")[1]
+    if meta.get("status", "").lower() == "stale":
+        stats["stale_pages"] += 1
+        how = {"mark": "조각마다 재확인 전 표시를 붙여 적재합니다", "drop": "적재하지 않습니다", "keep": "표시 없이 그대로 적재합니다"}[s.knowledge_stale]
+        out.append(_issue("warning", "stale_page", rel, f"status: stale(코드 변경 뒤 재확인 전) 문서입니다. KNOWLEDGE_STALE={s.knowledge_stale}: {how}"))
     body = "\n".join(ln for ln in text.splitlines() if not re.match(r"^#\s+", ln)).strip()
     h2 = [(i, t) for i, lv, t in heads if lv == 2]
     if not body:
@@ -148,6 +153,10 @@ def format_report(result: dict[str, Any], limit: int = 30) -> str:
     """점검 결과를 사람이 읽을 글로 만든다. 같은 종류가 많으면 앞의 `limit` 개만 보인다."""
     st = result["stats"]
     lines = [f"점검: 문서 {st['files']}개 · 섹션 {st['sections']}개(규칙 ID 있음 {st['with_id']} / 없음 {st['without_id']})"]
+    if st.get("speculations") or st.get("stale_pages"):
+        s = get_settings()
+        lines.append(f"위키 표기: 추측 {st.get('speculations', 0)}건(KNOWLEDGE_SPECULATION={s.knowledge_speculation}) · "
+                     f"stale 문서 {st.get('stale_pages', 0)}개(KNOWLEDGE_STALE={s.knowledge_stale})")
     for level, label in (("errors", "오류"), ("warnings", "경고")):
         items = result[level]
         if not items:

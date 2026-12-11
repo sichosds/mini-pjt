@@ -95,6 +95,13 @@ git commit -m "wiki-kit 설치"
 ```
 기존 페이지가 틀에 안 맞아도 괜찮습니다. 점검은 **그때 바뀐 페이지만** 보므로, 손대는 페이지부터 차례로 맞춰집니다.
 
+위키가 코드를 얼마나 다루는지, 추측이 얼마나 쌓였는지는 두 현황 도구로 봅니다(모델을 부르지 않음).
+```powershell
+python .wiki-kit/wiki_coverage.py        # 위키가 안 다루는 소스 폴더·파일 → 다음에 쓸 페이지
+python .wiki-kit/wiki_speculation.py     # 페이지별 추측 건수·나이(오래된 순) → "추측 검증" 순서
+```
+문서화하지 않을 소스(생성 코드 등)는 `config.json` 의 `coverage_exclude` 에 더합니다.
+
 ### 1-6. 업데이트
 새 버전 `wiki_kit/` 을 받아 `--force` 로 다시 설치합니다. `config.json` 은 덮어쓰지 않습니다.
 ```powershell
@@ -132,6 +139,8 @@ python .wiki-kit/wiki_agent.py --dry-run "추측으로 남은 내용을 소스�
 | "휴가 결재 페이지 새로 만들어 줘" / "이 페이지 형식 맞춰 줘" | 틀대로 작성, index.md·log.md 갱신 | `## [날짜] page \| ...` |
 
 **처음 PR 반영**은 기준이 없으니 날짜를 같이 줍니다: "2026-12-01 이후 merge 된 PR 반영해 줘". 다음부터는 log.md 의 마지막 `sync-pr` 줄이 기준이 됩니다.
+
+**추측 검증은 오래된 페이지부터** 시킵니다: `wiki_speculation.py` 의 맨 위 페이지를 골라 "pages/결재.md 의 추측을 소스코드로 확인해 줘".
 
 **범위를 좁히면 결과가 좋아집니다.** "위키 전체 정리" 대신 "pages/결재 폴더만", "PR #128 만"처럼 나눠 시킵니다.
 

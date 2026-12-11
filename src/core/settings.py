@@ -32,6 +32,12 @@ def _csv(value: Any, default: tuple[str, ...]) -> tuple[str, ...]:
     return items or default
 
 
+def _choice(value: Any, allowed: tuple[str, ...], default: str) -> str:
+    """정해진 값 중 하나. 비었거나 모르는 값이면 기본값."""
+    v = str(value or "").strip().lower()
+    return v if v in allowed else default
+
+
 def resolve_path(value: str, default: Path) -> str:
     """경로 설정을 절대 경로 문자열로 만든다. 비면 기본값, 상대 경로는 프로젝트 루트 기준(cwd 에 의존하지 않는다)."""
     text = (value or "").strip()
@@ -123,6 +129,8 @@ class Settings:
     knowledge_exclude_dirs: tuple[str, ...] = (".git", ".obsidian", ".trash", "node_modules", "raw", "assets")
     knowledge_include_intro: bool = False  # 첫 `##` 앞의 소개글도 조각으로 넣는다(`##` 가 하나도 없는 문서는 이 값과 무관하게 통째로 넣는다)
     knowledge_max_chars: int = 3000  # 한 조각의 최대 글자 수. 넘으면 `###`·문단 단위로 나눈다
+    knowledge_speculation: str = "mark"  # 위키의 `> [!추측]` 줄: mark(미확인 표시를 붙여 적재) | drop(빼고 적재) | keep(그대로)
+    knowledge_stale: str = "mark"  # frontmatter `status: stale` 문서: mark(조각마다 재확인 전 표시) | drop(적재 안 함) | keep(그대로)
     chroma_dir: str = str(CHROMA_DIR)
     workspace_dir: str = str(WORKSPACE_ROOT)
     access_log_enabled: bool = True
@@ -188,6 +196,8 @@ def load_settings() -> Settings:
         knowledge_exclude_dirs=tuple(x.lower() for x in _csv(env("KNOWLEDGE_EXCLUDE_DIRS"), (".git", ".obsidian", ".trash", "node_modules", "raw", "assets"))),
         knowledge_include_intro=_bool(env("KNOWLEDGE_INCLUDE_INTRO"), False),
         knowledge_max_chars=max(500, _int("KNOWLEDGE_MAX_CHARS", 3000)),
+        knowledge_speculation=_choice(env("KNOWLEDGE_SPECULATION"), ("mark", "drop", "keep"), "mark"),
+        knowledge_stale=_choice(env("KNOWLEDGE_STALE"), ("mark", "drop", "keep"), "mark"),
         chroma_dir=resolve_path(env("CHROMA_DIR") or "", CHROMA_DIR),
         workspace_dir=resolve_path(env("WORKSPACE_DIR") or "", WORKSPACE_ROOT),
         access_log_enabled=_bool(live_env("ACCESS_LOG_ENABLED"), True),

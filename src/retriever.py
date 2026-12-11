@@ -33,6 +33,42 @@ _FENCE = re.compile(r"^\s*(```|~~~)")
 _FRONT = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
 _WIKILINK = re.compile(r"(?<!!)\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|([^\[\]]*))?\]\]")
 _WIKI_EMBED = re.compile(r"!\[\[[^\]]*\]\]")
+_SPECULATION = re.compile(r"^\s*>\s*\[!추측\][-+]?\s*")  # 위키 키트(wiki_kit)의 추측 표기. 바로 다음의 `>` 줄들도 같은 추측이다
+SPECULATION_LABEL = "[미확인 추측 — 근거로 단정하지 말 것]"
+STALE_NOTE = "[주의] 코드가 바뀐 뒤 다시 확인되지 않은 문서(stale)입니다. 이 내용만으로 단정하지 말고 코드로 확인하세요."
+
+
+def apply_speculation(text: str, mode: str = "mark") -> tuple[str, int]:
+    """위키의 `> [!추측] …` 표기(이어지는 `>` 줄 포함)를 적재 방식에 맞게 바꾼다. (바꾼 글, 추측 건수).
+
+    mark: 한 줄 `[미확인 추측 — …] 내용` 으로 바꾼다(검색되지만 리뷰가 사실로 단정하지 않게) / drop: 지운다 / keep: 그대로.
+    코드 블록 안은 건드리지 않는다.
+    """
+    lines = text.split("\n")
+    out: list[str] = []
+    count = 0
+    in_fence = False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if _FENCE.match(line):
+            in_fence = not in_fence
+        m = None if in_fence else _SPECULATION.match(line)
+        if not m:
+            out.append(line)
+            i += 1
+            continue
+        count += 1
+        parts = [line[m.end():].strip()]
+        i += 1
+        while i < len(lines) and lines[i].lstrip().startswith(">") and not _SPECULATION.match(lines[i]):
+            parts.append(re.sub(r"^\s*>\s?", "", lines[i]).strip())
+            i += 1
+        if mode == "keep":
+            out.extend(lines[i - len(parts):i])
+        elif mode == "mark":
+            out.append(f"{SPECULATION_LABEL} " + " ".join(p for p in parts if p))
+    return "\n".join(out), count
 
 
 def iter_knowledge_files(root: Path, s: Settings | None = None) -> tuple[list[Path], int]:
@@ -188,6 +224,9 @@ def load_chunks(data_dir: Path | str | None = None, rule_prefixes: tuple[str, ..
     - 문서 맨 위 frontmatter 는 떼어 내고 title·tags 만 조각에 반영한다. `[[위키 링크]]` 는 글자로 바꾸고 연결된 문서는 `관련:` 줄로 남긴다.
     - `##` 가 하나도 없는 문서는 통째로 한 조각(`경로#개요`)이다. 첫 `##` 앞 소개글은 `KNOWLEDGE_INCLUDE_INTRO` 일 때만 넣는다.
     - 한 조각이 `KNOWLEDGE_MAX_CHARS` 를 넘으면 `###`·문단 단위로 나눈다. 같은 제목이 겹치면 `제목 (2)` 로 구분한다.
+    - 위키의 `> [!추측]` 줄은 `KNOWLEDGE_SPECULATION`(기본 mark: 미확인 표시), frontmatter `status: stale` 문서는
+      `KNOWLEDGE_STALE`(기본 mark: 조각마다 재확인 전 표시, drop 이면 적재 안 함)에 따라 처리한다. 해당 조각 메타에
+      `speculative`·`status` 를 남긴다(그 밖의 문서는 메타·내용이 그대로다).
     """
     s = get_settings()
     root = Path(data_dir) if data_dir is not None else Path(s.knowledge_dir)
@@ -204,6 +243,11 @@ def load_chunks(data_dir: Path | str | None = None, rule_prefixes: tuple[str, ..
             logger.warning("지식 문서를 읽지 못해 건너뜁니다: %s (%s)", rel, type(e).__name__)
             continue
         meta, text = _split_frontmatter(raw)
+        stale = meta.get("status", "").lower() == "stale"
+        if stale and s.knowledge_stale == "drop":
+            logger.info("stale 문서라 적재하지 않습니다(KNOWLEDGE_STALE=drop): %s", rel)
+            continue
+        text, _ = apply_speculation(text, s.knowledge_speculation)
         title_m = re.search(r"^#\s+(.+)$", text, re.M)
         title = meta.get("title") or (title_m.group(1).strip() if title_m else md.stem)
         tags = meta.get("tags", "")
@@ -231,16 +275,18 @@ def load_chunks(data_dir: Path | str | None = None, rule_prefixes: tuple[str, ..
             lines = [f"[{title}] {label}"]
             if tags:
                 lines.append(f"태그: {tags}")
+            if stale and s.knowledge_stale == "mark":
+                lines.append(STALE_NOTE)
             lines.append(body.strip())
             if links:
                 lines.append("관련: " + ", ".join(links))
-            docs.append(
-                Document(
-                    page_content="\n".join(lines),
-                    metadata={"doc_id": f"{rel}#{doc_key}", "rule_id": rule_id, "source": rel, "kind": kind,
-                              "title": meta_title, "level": level},
-                )
-            )
+            metadata: dict[str, Any] = {"doc_id": f"{rel}#{doc_key}", "rule_id": rule_id, "source": rel, "kind": kind,
+                                        "title": meta_title, "level": level}
+            if stale:  # 그 밖의 문서는 메타를 늘리지 않는다(기존 조각이 다시 임베딩되지 않게)
+                metadata["status"] = "stale"
+            if SPECULATION_LABEL in body or (s.knowledge_speculation == "keep" and any(_SPECULATION.match(x) for x in body.splitlines())):
+                metadata["speculative"] = True
+            docs.append(Document(page_content="\n".join(lines), metadata=metadata))
     return docs
 
 

@@ -23,6 +23,8 @@ import install  # noqa: E402
 import wiki_lint  # noqa: E402
 import wiki_prs  # noqa: E402
 import wiki_stale  # noqa: E402
+import wiki_coverage  # noqa: E402
+import wiki_speculation  # noqa: E402
 
 for k, v in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
              "GIT_COMMITTER_EMAIL": "t@example.com"}.items():
@@ -223,6 +225,83 @@ class PrsTests(KitTestBase):
         rep = wiki_lint.Report()
         wiki_lint.lint_log("log.md", [(1, r["log_line"])], wiki_prs.load_config(self.wiki), rep)
         self.assertEqual(rep.items, [])  # 제안한 로그 줄은 점검을 통과한다
+
+
+class CoverageTests(KitTestBase):
+    def test_sources_and_evidence_count_and_excludes_apply(self) -> None:
+        write(self.src / "app" / "__init__.py", "")
+        write(self.src / "app" / "report.py", "def report():\n    pass\n")
+        write(self.src / "tests" / "test_app.py", "def test():\n    pass\n")
+        write(self.src / "README.md", "# 소스\n")
+        sh(self.src, "add", ".")
+        sh(self.src, "commit", "-qm", "more")
+        write(self.wiki / "pages" / "leave.md", """
+            ---
+            title: 휴가
+            tags: [휴가]
+            status: draft
+            sources: [app/gone.py]
+            updated: 2026-12-11
+            ---
+            # 휴가
+
+            ## 휴가 함수
+            휴가 처리.
+            - 근거: `app/leave.py:1`
+            """)
+        r = wiki_coverage.coverage(self.wiki)
+        self.assertEqual(r["files"], 3)  # approval·leave·report (테스트·README·__init__.py 제외)
+        self.assertEqual(r["covered"], 2)  # approval 은 sources, leave 는 근거 인용으로
+        self.assertEqual(r["uncovered"], ["app/report.py"])
+        self.assertEqual(r["folders"]["app/"], {"files": 3, "covered": 2})
+        self.assertEqual(r["dangling_sources"], {"pages/leave.md": ["app/gone.py"]})
+        self.assertIn("app/report.py", wiki_coverage.format_text(r))
+
+
+class SpeculationBoardTests(KitTestBase):
+    def test_counts_age_from_git_and_stale_pages(self) -> None:
+        from datetime import date
+
+        old = self.wiki / "pages" / "old.md"
+        write(old, """
+            ---
+            title: 옛 페이지
+            tags: [옛]
+            status: draft
+            sources: [app/leave.py]
+            updated: 2026-09-01
+            ---
+            # 옛 페이지
+
+            ## 휴가 승인
+            > [!추측] 휴가는 팀장이 승인하는 것 같다.
+
+            ## 휴가 취소
+            > [!추측] 취소는 하루 전까지 된다.
+
+            ```markdown
+            > [!추측] 코드 블록 안은 세지 않는다
+            ```
+            """)
+        env = dict(os.environ, GIT_AUTHOR_DATE="2026-09-01T10:00:00", GIT_COMMITTER_DATE="2026-09-01T10:00:00")
+        subprocess.run(["git", "add", "."], cwd=str(self.wiki), check=True)
+        subprocess.run(["git", "commit", "-qm", "old"], cwd=str(self.wiki), check=True, env=env)
+        approval = self.wiki / "pages" / "approval.md"
+        approval.write_text(approval.read_text(encoding="utf-8").replace("status: verified", "status: stale")
+                            + "\n## 새 추측\n> [!추측] 아직 커밋하지 않은 추측\n", encoding="utf-8")
+        r = wiki_speculation.board(self.wiki, today=date(2026, 12, 11))
+        pages = {p["page"]: p for p in r["pages"]}
+        self.assertEqual(list(pages), ["pages/old.md", "pages/approval.md"])  # 오래된 추측이 있는 페이지가 먼저
+        self.assertEqual((pages["pages/old.md"]["count"], pages["pages/old.md"]["oldest_days"]), (2, 101))
+        self.assertEqual(pages["pages/old.md"]["items"][0]["section"], "휴가 승인")
+        self.assertEqual(pages["pages/approval.md"]["status"], "stale")
+        self.assertEqual(pages["pages/approval.md"]["count"], 2)
+        self.assertEqual(r["totals"]["speculations"], 4)
+        self.assertEqual(r["totals"]["over_90d"], 2)
+        self.assertEqual(r["totals"]["status"], {"draft": 1, "stale": 1})
+        text = wiki_speculation.format_text(r, detail=True, older_than=30)
+        self.assertIn("pages/old.md:11 [휴가 승인] 101일", text)
+        self.assertNotIn("아직 커밋하지 않은", text)
 
 
 if __name__ == "__main__":

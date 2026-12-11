@@ -1675,6 +1675,67 @@ class AbuseProtectionTests(unittest.TestCase):
             self.assertIn("1건 일치", grep.invoke({"pattern": "a{3}"}))  # 정상 패턴은 그대로 동작
 
 
+class WikiSpeculationLoadTests(unittest.TestCase):
+    """위키 키트의 `> [!추측]` 줄과 `status: stale` 문서를 적재할 때 리뷰가 사실로 단정하지 않게 표시·제외한다."""
+
+    PAGE = ("---\ntitle: 결재\ntags: [결재]\nstatus: {status}\n---\n# 결재\n\n"
+            "## 결재선\n결재선은 부서장 다음 인사팀이다.\n- 근거: `app/approval.py:2`\n"
+            "> [!추측] 반려 후에는 새로 신청해야 하는 것 같다.\n> 확인할 곳: app/approval.py\n\n"
+            "```markdown\n> [!추측] 코드 블록 안은 그대로\n```\n")
+
+    def _load(self, status: str, **over):
+        from src.retriever import load_chunks
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            d = Path(tmp)
+            (d / "결재.md").write_text(self.PAGE.format(status=status), encoding="utf-8")
+            (d / "휴가.md").write_text("# 휴가\n\n## 신청\n휴가는 하루 전까지 신청한다.\n", encoding="utf-8")
+            s = dataclasses.replace(get_settings(), **over)
+            with mock.patch("src.retriever.get_settings", return_value=s):
+                return {c.metadata["source"]: c for c in load_chunks(d, ())}
+
+    def test_speculation_marked_dropped_or_kept(self) -> None:
+        from src.retriever import SPECULATION_LABEL
+
+        c = self._load("verified")["결재.md"]
+        self.assertIn(f"{SPECULATION_LABEL} 반려 후에는 새로 신청해야 하는 것 같다. 확인할 곳: app/approval.py", c.page_content)
+        self.assertIn("> [!추측] 코드 블록 안은 그대로", c.page_content)
+        self.assertTrue(c.metadata["speculative"])
+        self.assertNotIn("status", c.metadata)
+        dropped = self._load("verified", knowledge_speculation="drop")["결재.md"]
+        self.assertNotIn("반려 후에는", dropped.page_content)
+        self.assertNotIn("확인할 곳", dropped.page_content)
+        self.assertIn("결재선은 부서장 다음 인사팀이다", dropped.page_content)
+        self.assertNotIn("speculative", dropped.metadata)
+        kept = self._load("verified", knowledge_speculation="keep")["결재.md"]
+        self.assertIn("> [!추측] 반려 후에는", kept.page_content)
+        self.assertTrue(kept.metadata["speculative"])
+
+    def test_stale_pages_marked_or_dropped_and_others_untouched(self) -> None:
+        from src.retriever import STALE_NOTE
+
+        docs = self._load("stale")
+        self.assertIn(STALE_NOTE, docs["결재.md"].page_content)
+        self.assertEqual(docs["결재.md"].metadata["status"], "stale")
+        plain = docs["휴가.md"]
+        self.assertEqual(plain.page_content, "[휴가] 신청\n휴가는 하루 전까지 신청한다.")  # 표기가 없는 문서는 내용·메타가 그대로다
+        self.assertEqual(set(plain.metadata), {"doc_id", "rule_id", "source", "kind", "title", "level"})
+        self.assertEqual(list(self._load("stale", knowledge_stale="drop")), ["휴가.md"])
+        self.assertNotIn(STALE_NOTE, self._load("stale", knowledge_stale="keep")["결재.md"].page_content)
+
+    def test_lint_counts_speculation_and_warns_stale(self) -> None:
+        from src.ops.knowledge_lint import format_report, lint_knowledge
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            d = Path(tmp)
+            (d / "결재.md").write_text(self.PAGE.format(status="stale"), encoding="utf-8")
+            r = lint_knowledge(d, dataclasses.replace(get_settings(), knowledge_dir=str(d)))
+            self.assertEqual((r["stats"]["speculations"], r["stats"]["stale_pages"]), (1, 1))
+            self.assertIn("stale_page", [w["code"] for w in r["warnings"]])
+            self.assertEqual(r["errors"], [])
+            self.assertIn("추측 1건", format_report(r))
+
+
 class KnowledgeLintTests(unittest.TestCase):
     """지식 문서 점검기: 적재 전에 규칙 ID 중복·형식 오류·ID 없는 섹션·빈 섹션·깨진 링크·UTF-8 아닌 파일을 찾는다."""
 

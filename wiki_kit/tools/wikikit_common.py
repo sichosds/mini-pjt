@@ -32,6 +32,8 @@ DEFAULTS: Dict[str, Any] = {
     "log_ops": ["sync-pr", "verify", "stale", "page", "format", "ingest", "query", "lint"],
     "log_file": "log.md",
     "index_file": "index.md",
+    # wiki_coverage: 문서화 대상에서 뺄 소스 파일(정확한 파일, `/` 로 끝나는 폴더, `*` 글롭. 파일 이름만 맞춰도 된다)
+    "coverage_exclude": ["tests/", "test/", "docs/", "*.md", ".*", "*.lock", "LICENSE*", "__init__.py"],
 }
 
 RULE_ID = re.compile(r"^((?:CR|FD)-[A-Z]{2,3}-\d{3})\s+(.*)$")

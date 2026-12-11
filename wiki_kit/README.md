@@ -17,7 +17,7 @@ Claude Code 에이전트에게 "최근 merge 된 PR 반영해 줘", "추측으�
 |---|---|---|
 | 규약 | 페이지 틀, 하지 말 것, **작업 유형별 절차**(PR 반영·추측 검증·낡은 페이지·새 페이지), 끝내기 전 점검·보고 형식 | `.claude/rules/wiki-kit.md` (Claude Code 가 자동으로 읽는다) |
 | 점검 | 에이전트가 작업 끝에 직접 실행하고 **오류 0 이 될 때까지 고친다**(규약에 명시) | `.wiki-kit/wiki_lint.py` |
-| 보조 | 작업의 기계적인 부분을 매번 같게: PR 목록·영향 페이지 후보, 코드가 바뀐 페이지 찾기 | `.wiki-kit/wiki_prs.py`, `.wiki-kit/wiki_stale.py` |
+| 보조 | 작업의 기계적인 부분을 매번 같게: PR 목록·영향 페이지 후보, 코드가 바뀐 페이지 찾기, 위키가 안 다루는 소스, 추측 현황 | `.wiki-kit/wiki_prs.py`, `.wiki-kit/wiki_stale.py`, `.wiki-kit/wiki_coverage.py`, `.wiki-kit/wiki_speculation.py` |
 
 hook 이 없으므로 강제는 아니다. 에이전트가 규약대로 점검을 돌리는 것에 기댄다. 대신 점검 결과가 "어느 파일 몇 번째 줄, 무엇을 어떻게"까지 알려 주므로 에이전트가 스스로 고치기 쉽다.
 
@@ -31,6 +31,8 @@ wiki_kit/
   tools/wiki_lint.py         형식 점검
   tools/wiki_prs.py          merge 된 PR 과 영향 페이지 후보
   tools/wiki_stale.py        코드가 바뀐 페이지 찾기·stale 표시
+  tools/wiki_coverage.py     위키가 다루지 않는 소스 파일·폴더(커버리지)
+  tools/wiki_speculation.py  페이지별 추측 건수·나이·status 현황판
   tools/config.example.json  설정 예시(→ <위키>/.wiki-kit/config.json)
   tools/wiki_agent.py        사내 LLM 위키 에이전트(루프·명령줄)
   tools/wiki_agent_tools.py  에이전트 도구(위키·소스 읽기, PR 조회, 페이지 쓰기 + 쓸 때마다 점검)
@@ -80,7 +82,11 @@ python .wiki-kit/wiki_lint.py            # 커밋 전 바뀐 페이지
 python .wiki-kit/wiki_lint.py --all      # 위키 전체 현황
 python .wiki-kit/wiki_prs.py --since 2026-12-01
 python .wiki-kit/wiki_stale.py           # 확인만, --mark 로 표시
+python .wiki-kit/wiki_coverage.py        # 위키가 안 다루는 소스(폴더별 %, --all 로 전체 목록)
+python .wiki-kit/wiki_speculation.py     # 추측이 오래 남은 페이지부터(--detail, --older-than 30)
 ```
+- `wiki_coverage.py`: 소스 파일(로컬 체크아웃의 `git ls-tree`, 없으면 `gh api` 트리) 중 어느 페이지의 `sources` 에도, `- 근거:` 인용에도 없는 파일을 폴더별로 보여 준다. 테스트·문서·점 파일·lock·`__init__.py` 는 기본 제외(config `coverage_exclude`). `sources` 에 있지만 소스에 없는 파일(이름 변경·삭제 의심)도 알려 준다. 새 페이지를 어디에 쓸지 정할 때 쓴다.
+- `wiki_speculation.py`: 페이지별 `> [!추측]` 건수와 나이(위키 레포 `git blame` 의 그 줄 날짜부터, 커밋 전이면 0일), status 를 오래된 순으로 보여 준다. "추측 검증"(3-2)을 어느 페이지부터 시킬지 정하고, 위키 신뢰도(30·90일 넘은 추측 수)를 추적할 때 쓴다.
 
 ## 사내 LLM 에이전트 (`wiki_agent.py`)
 
@@ -139,7 +145,7 @@ python .wiki-kit/wiki_agent.py --dry-run "추측으로 남은 내용을 소스�
 ## 코드 리뷰 서비스(mini-pjt)의 RAG 에 이 위키를 넣을 때
 
 - `.claude/rules/wiki-kit.md` 도 `.md` 라서 그대로 두면 지식으로 적재된다. 서비스 `.env` 의 `KNOWLEDGE_EXCLUDE_DIRS` 에 `.claude,.wiki-kit` 를 더한다(기본값 `.git,.obsidian,.trash,node_modules,raw,assets` 뒤에).
-- `> [!추측]` 문장도 그대로 적재된다. 리뷰 에이전트가 표지를 보고 구분하길 기대하는 수준이다.
+- `> [!추측]` 줄은 기본으로 `[미확인 추측 — 근거로 단정하지 말 것]` 표시를 붙여 적재되고, `status: stale` 페이지는 조각마다 재확인 전 주의 문구가 붙는다. 서비스 `.env` 의 `KNOWLEDGE_SPECULATION`·`KNOWLEDGE_STALE`(`mark`·`drop`·`keep`)로 바꾼다. 서비스의 지식 점검(`scripts/lint_knowledge.py`)이 추측 건수·stale 페이지를 알려 준다.
 - 위키에 규칙 ID 가 없으면 서비스 쪽 `KNOWLEDGE_SOURCE_DIR`(규칙 ID 자동 부여)를 쓴다. 이 키트 규약은 에이전트가 ID 를 만들지 않게 하므로 두 도구가 충돌하지 않는다.
 
 ## 시험
@@ -147,7 +153,7 @@ python .wiki-kit/wiki_agent.py --dry-run "추측으로 남은 내용을 소스�
 ```powershell
 python -m unittest discover -s wiki_kit/tests
 ```
-git 이 PATH 에 있어야 한다. 임시 위키·소스 git 레포와 가짜 gh 로 돌리며 네트워크를 쓰지 않는다(설치 안전성, 점검 항목, 바뀐 페이지만 검사·커밋 후 `--base`, 규칙 ID 변경 감지, log 형식, stale 판정·표시, PR 목록·영향 페이지·로그 줄 제안).
+git 이 PATH 에 있어야 한다. 임시 위키·소스 git 레포와 가짜 gh 로 돌리며 네트워크를 쓰지 않는다(설치 안전성, 점검 항목, 바뀐 페이지만 검사·커밋 후 `--base`, 규칙 ID 변경 감지, log 형식, stale 판정·표시, PR 목록·영향 페이지·로그 줄 제안, 커버리지(sources·근거 인용·제외 규칙·사라진 sources), 추측 현황(git blame 나이·코드 블록 제외·stale 페이지)).
 
 ## 한계
 

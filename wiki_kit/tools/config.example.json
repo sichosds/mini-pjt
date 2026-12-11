@@ -17,6 +17,7 @@
   "exclude_dirs": [".git", ".claude", ".wiki-kit", ".obsidian", ".trash", "node_modules", "raw", "assets"],
   "log_file": "log.md",
   "index_file": "index.md",
+  "coverage_exclude": ["tests/", "test/", "docs/", "*.md", ".*", "*.lock", "LICENSE*", "__init__.py"],
   "llm": {
     "_설명": "wiki_agent.py(사내 LLM 위키 에이전트)용. OpenAI 호환 /chat/completions 엔드포인트. API 키는 여기 두지 말고 환경 변수 WIKI_LLM_API_KEY 로 준다",
     "endpoint": "https://llm.example.com/v1",
