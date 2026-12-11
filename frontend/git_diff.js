@@ -218,8 +218,17 @@ export async function buildDiff(scan, onProgress = () => {}) {
   const skippedTracked = [];
   const perFile = []; // {path, entry, diff}
   const underSkipped = (p) => skipped.some((d) => p === d || p.startsWith(d + "/"));
+  const submodules = []; // HEAD 트리의 gitlink(서브모듈): 이 저장소에 내용이 없어 비교할 수 없다
+  const unreadable = []; // blob 이 로컬에 없는 파일(partial clone·alternates 등): 그 파일만 빼고 계속한다
+  const isFolder = (p) => { for (const k of files.keys()) if (k.startsWith(p + "/")) return true; return false; };
 
   await mapPool(tracked, 8, async (p) => {
+    try { await compareTracked(p); } catch {
+      if (!files.has(p) && isFolder(p)) submodules.push(p);
+      else unreadable.push(p);
+    }
+  });
+  async function compareTracked(p) {
     const f = files.get(p);
     if (!f) {
       if (underSkipped(p)) { skippedTracked.push(p); return; }
@@ -246,12 +255,13 @@ export async function buildDiff(scan, onProgress = () => {}) {
     if (a === b) { R.crlfOnly = (R.crlfOnly || 0) + 1; return; }
     const d = unifiedDiff(p, "modified", a, b);
     perFile.push({ path: p, entry: { path: p, status: "modified", binary: false, added: d.added, removed: d.removed }, diff: d.text });
-  });
+  }
   R.timingsMs.compare = t();
 
   // (2) 신규 파일: HEAD 에 없는 후보만 statusMatrix 로 묻는다(.gitignore 는 isomorphic-git 이 적용)
   t = lap();
-  const candidates = [...files.keys()].filter((p) => !trackedSet.has(p) && !p.startsWith(".git/"));
+  const inSubmodule = (p) => submodules.some((s) => p.startsWith(s + "/"));
+  const candidates = [...files.keys()].filter((p) => !trackedSet.has(p) && !p.startsWith(".git/") && !inSubmodule(p));
   let newFiles = [];
   if (candidates.length) {
     const matrix = await git.statusMatrix({ fs, dir, filepaths: candidates });
@@ -277,6 +287,9 @@ export async function buildDiff(scan, onProgress = () => {}) {
   if (skippedTracked.length) {
     R.warnings.push(`건너뛴 폴더(.gitignore 기준) 안에 추적되는 파일이 ${skippedTracked.length}개 있어 삭제로 보지 않고 제외했습니다: ${skippedTracked.slice(0, 5).join(", ")}${skippedTracked.length > 5 ? " 외" : ""}. 이 파일들의 변경은 diff 에 없습니다.`);
   }
+  const list = (xs) => xs.sort().slice(0, 5).join(", ") + (xs.length > 5 ? " 외" : "");
+  if (submodules.length) R.warnings.push(`서브모듈 ${submodules.length}개(${list(submodules)})는 이 저장소에 내용이 없어 비교하지 않았습니다. 서브모듈 안의 변경은 diff 에 없습니다.`);
+  if (unreadable.length) R.warnings.push(`HEAD 의 내용을 읽지 못한 파일 ${unreadable.length}개(${list(unreadable)})는 비교에서 뺐습니다. 부분 클론(--filter)·공유 객체 저장소라 로컬에 내용이 없을 수 있습니다.`);
   if (R.crlfOnly) R.warnings.push(`줄바꿈(CRLF↔LF)만 다른 파일 ${R.crlfOnly}개는 변경으로 보지 않고 제외했습니다.`);
   if (R.entries.some((e) => e.binary)) R.warnings.push("바이너리 파일의 변경은 diff 에 내용이 없어 서버 작업공간에 반영되지 않습니다(변경 사실만 전달).");
   R.fsReads = counters.reads;

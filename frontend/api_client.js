@@ -47,12 +47,27 @@ export async function postQuery(question, { signal, url = "/query", requestId } 
   });
   const text = await res.text();
   if (!res.ok) {
-    throw new Error(`서버가 오류를 돌려줬습니다(HTTP ${res.status}). ${text.trim().slice(0, 300)}`);
+    // 413·422·429 등은 본문이 규약 JSON 이고 answer 에 안내문이 있다. 그것을 보여 주고, 서버 꺼짐 안내는 붙이지 않는다
+    let msg = "";
+    try { msg = normalizeResponse(JSON.parse(text)).answer; } catch { /* JSON 이 아니면 아래 일반 문구 */ }
+    const err = new Error(msg || `서버가 오류를 돌려줬습니다(HTTP ${res.status}). ${text.trim().slice(0, 300)}`);
+    err.status = res.status;
+    err.retryAfter = Number(res.headers.get("Retry-After")) || 0;
+    err.serverMessage = !!msg;
+    throw err;
   }
   let obj;
   try { obj = JSON.parse(text); }
   catch { throw new Error("서버 응답을 JSON 으로 읽지 못했습니다. 응답 앞부분: " + text.trim().slice(0, 200)); }
   return normalizeResponse(obj);
+}
+
+/** 서버의 기본 본문 상한(MAX_REQUEST_BYTES 기본 10MB). 보내기 전에 크기를 미리 확인하는 데 쓴다. */
+export const MAX_BODY_BYTES = 10 * 1024 * 1024;
+
+/** 요청 본문(JSON)의 바이트 수. */
+export function requestBytes(question) {
+  return new Blob([JSON.stringify({ question })]).size;
 }
 
 /** 요청 식별자(영문·숫자 32자). http(사내망)에서는 crypto.randomUUID 가 없을 수 있어 getRandomValues 로 만든다. */

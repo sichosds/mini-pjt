@@ -1,6 +1,6 @@
 // 3단계(리뷰 결과): 서버에 리뷰를 요청하고(타임아웃 없이 최대 60분), 결과(요약·발견 사항·결론, 또는 옛 4섹션)를 보여 준다.
 import { requireSession, getItem, setItem, removeItem, getReviewId, setReviewId, clearReviewId } from "./store.js";
-import { buildQuestion, postQuery, newRequestId, fetchProgress } from "./api_client.js";
+import { buildQuestion, postQuery, newRequestId, fetchProgress, requestBytes, MAX_BODY_BYTES } from "./api_client.js";
 import { renderAnswer, renderContexts, renderTrace, reviewOverview, overviewBadgesHtml } from "./render.js";
 import { initChat } from "./chat_panel.js";
 import { renderStepper, button, mountBottomBar, confirmDialog, resultBlock, fmtElapsed, renderProgress } from "./ui.js";
@@ -207,7 +207,16 @@ function startPolling(requestId, { list, note, live, queue }) {
   poller = { stop() { stopped = true; clearInterval(iv); clearTimeout(first); ctl.abort(); } };
 }
 
+/** 실패 안내 문구. 서버가 보낸 안내(413·429 등)는 그대로 보여 주고, 연결 실패일 때만 서버 상태 확인을 권한다. */
+function problemText(e) {
+  const msg = e && e.message ? e.message : String(e);
+  if (e && e.status === 429 && e.retryAfter) return `${msg}\n약 ${e.retryAfter}초 뒤에 다시 시도해 주세요.`;
+  if (e && (e.serverMessage || e.local)) return msg;
+  return msg + "\n서버가 켜져 있는지 확인해 주세요.";
+}
+
 async function run() {
+  if (controller) return; // 진행 중이면 다시 시도 버튼을 연달아 눌러도 요청을 한 번만 보낸다
   const t0 = performance.now();
   controller = new AbortController();
   guardLeave(true);
@@ -217,6 +226,12 @@ async function run() {
   showRunning(t0, requestId);
   try {
     const question = buildQuestion({ repoUrl: session.repoUrl, headSha: session.headSha, branch: session.branch, authorMail: session.authorMail, authorName: session.authorName, diffText: selectDiff(session.diffText, session.sentPaths) });
+    const bytes = requestBytes(question);
+    if (bytes > MAX_BODY_BYTES) { // 올린 뒤 413 을 받기 전에 미리 알린다
+      const err = new Error(`보낼 변경이 ${(bytes / 1048576).toFixed(1)}MB 로 서버 상한(${MAX_BODY_BYTES / 1048576}MB)을 넘어요. 이전 단계에서 리뷰할 파일을 줄이거나(빌드 산출물 등 제외) 나눠서 요청해 주세요.`);
+      err.local = true;
+      throw err;
+    }
     const res = await postQuery(question, { signal: controller.signal, requestId });
     const job = { status: "done", answer: res.answer, contexts: res.contexts, trace: res.trace, elapsedMs: Math.round(performance.now() - t0) };
     await setItem("job", job);
@@ -232,7 +247,7 @@ async function run() {
     await setItem("job", { status: aborted ? "cancelled" : "error", error: aborted ? "" : String(e && e.message || e) });
     showProblem(aborted
       ? { figure: "✋", title: "요청을 취소했어요", description: "다시 요청하거나 변경 내용을 다시 확인할 수 있어요." }
-      : { figure: "⚠️", title: "다시 시도해 주세요", description: (e && e.message ? e.message : String(e)) + "\n서버가 켜져 있는지 확인해 주세요." });
+      : { figure: "⚠️", title: "다시 시도해 주세요", description: problemText(e) });
   } finally {
     guardLeave(false);
     controller = null;

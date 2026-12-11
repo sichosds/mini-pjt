@@ -488,10 +488,11 @@ def run_review(
     """
     s = settings or get_settings()
     trace = TraceCollector(secrets=[s.github_read_token], progress=progress)
-    run = _Run(llm, retriever, s, trace, workspace_base, cancel, progress)
+    run: _Run | None = None
     answer = ""
     reviewed = False
     try:
+        run = _Run(llm, retriever, s, trace, workspace_base, cancel, progress)
         out = run.build().invoke({"question": question}, config={"callbacks": [trace]})
         answer = out.get("answer") or "리뷰 결과를 만들지 못했습니다."
         reviewed = out.get("report") is not None
@@ -499,7 +500,7 @@ def run_review(
         trace.add("error", "run_review", f"{type(e).__name__}")
         answer = f"리뷰 중 내부 오류({type(e).__name__})가 발생해 중단했습니다. 잠시 후 다시 시도해 주세요. 원인을 추측해 리뷰하지 않았습니다."
     finally:
-        if run.workspace:
+        if run is not None and run.workspace:
             cleanup_after(run.workspace, run.orphans)
         if progress is not None:
             progress.finish(ok=not answer.startswith("리뷰 중 내부 오류"))

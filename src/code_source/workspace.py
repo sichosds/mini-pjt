@@ -180,8 +180,9 @@ def _not_fetchable(sha: str, detail: str) -> WorkspaceError:
     )
 
 
-def _extract_archive(gitdir: Path, sha: str, dest: Path, settings: Settings | None = None) -> None:
-    """`git archive` 를 tar 로 읽어 dest 에 푼다(링크·상위 경로는 건너뜀)."""
+def _extract_archive(gitdir: Path, sha: str, dest: Path, settings: Settings | None = None) -> list[str]:
+    """`git archive` 를 tar 로 읽어 dest 에 푼다(링크·상위 경로는 건너뜀). 이 OS 에서 쓸 수 없어 건너뛴 경로를 돌려준다."""
+    skipped: list[str] = []
     dest.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(
         ["git", "archive", "--format=tar", sha], cwd=gitdir, env=_git_env("", settings),
@@ -193,7 +194,10 @@ def _extract_archive(gitdir: Path, sha: str, dest: Path, settings: Settings | No
             for member in tar:
                 if not (member.isfile() or member.isdir()):
                     continue
-                tar.extract(member, dest, filter="data")
+                try:
+                    tar.extract(member, dest, filter="data")
+                except (OSError, tarfile.FilterError):  # Windows 에서 쓸 수 없는 이름(`?`·`:` 등) 등: 그 파일만 건너뛴다
+                    skipped.append(member.name)
     finally:
         proc.stdout.close()
         err = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
@@ -238,7 +242,7 @@ def prepare_workspace(req: ParsedRequest, settings: Settings | None = None, base
         fetch = ["fetch", "-q"] + (["--depth", "1"] if source == "github" else []) + [remote, sha]
         try:
             _run_git(fetch, gitdir, token, s, host)
-            _extract_archive(gitdir, sha, root, s)
+            skipped = _extract_archive(gitdir, sha, root, s)
         except GitCommandError as e:
             raise _not_fetchable(sha, e.detail) from None
         shutil.rmtree(gitdir, onexc=_force_remove)  # git 객체는 더 필요 없다
@@ -247,6 +251,9 @@ def prepare_workspace(req: ParsedRequest, settings: Settings | None = None, base
         applied = apply_diff(root, files)
         ws.files = applied.files
         ws.warnings = parse_warnings + applied.warnings
+        if skipped:
+            shown = ", ".join(skipped[:5]) + (" 외" if len(skipped) > 5 else "")
+            ws.warnings.append(f"HEAD 의 파일 {len(skipped)}개는 서버에서 쓸 수 없는 이름이라 작업공간에 넣지 못했습니다: {shown}")
         return ws
     except BaseException:
         ws.cleanup()

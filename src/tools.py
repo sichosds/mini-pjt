@@ -159,8 +159,11 @@ def make_tools(
             except (UnicodeDecodeError, OSError):
                 continue
             for n, line in enumerate(lines, 1):
+                left = deadline - time.monotonic()
+                if left <= 0:  # 전체 상한은 줄 단위로도 지킨다(한 파일 안에서 줄마다 느린 패턴이 쌓이는 경우)
+                    return slow
                 try:
-                    found = rx.search(line[:MAX_SCAN_LINE], timeout=LINE_TIMEOUT_SEC)
+                    found = rx.search(line[:MAX_SCAN_LINE], timeout=min(LINE_TIMEOUT_SEC, left), concurrent=True)  # 검색 중 GIL 을 놓아 서버가 멈추지 않게
                 except TimeoutError:
                     return slow
                 if found:

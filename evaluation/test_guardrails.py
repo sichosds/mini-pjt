@@ -115,6 +115,19 @@ class DiffPathTests(unittest.TestCase):
             self.assertFalse((ws.root.parent / "evil.txt").exists())
             self.assertFalse((ws.root / ".git").exists())
 
+    def test_unwritable_path_skips_only_that_file(self) -> None:
+        """폴더와 같은 이름의 새 파일처럼 쓸 수 없는 경로는 그 파일만 건너뛰고 리뷰는 계속한다."""
+        from src.code_source.diffs import apply_diff, parse_diff
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app").mkdir()
+            diff = ("diff --git a/app b/app\nnew file mode 100644\n--- /dev/null\n+++ b/app\n@@ -0,0 +1,1 @@\n+x\n"
+                    "diff --git a/ok.txt b/ok.txt\nnew file mode 100644\n--- /dev/null\n+++ b/ok.txt\n@@ -0,0 +1,1 @@\n+y\n")
+            res = apply_diff(root, parse_diff(diff)[0])
+            self.assertEqual([(f.path, f.ok) for f in res.files], [("app", False), ("ok.txt", True)])
+            self.assertTrue(any("쓸 수 없는 경로" in w for w in res.warnings))
+
 
 class SecretLeakTests(unittest.TestCase):
     """정책 1·6: 비밀 값과 서버 토큰은 응답·trace·로그·예외 어디에도 원문으로 남지 않는다."""
@@ -951,6 +964,17 @@ class ProviderTests(unittest.TestCase):
 
 class KnowledgeDirTests(unittest.TestCase):
     """지식 문서 경로: 설정한 폴더를 읽고, 규칙 ID 가 아닌 사내 문서도 제목 단위로 적재·인용 검증한다."""
+
+    def test_non_utf8_doc_is_skipped_not_fatal(self) -> None:
+        """CP949 로 저장한 문서 하나가 RAG·리뷰 전체를 멈추지 않고, 점검 보고의 empty_files 로 드러난다."""
+        from src.retriever import knowledge_report, load_chunks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "feature_ok.md").write_text("# 기능\n\n## 결재선\n본문\n", encoding="utf-8")
+            (d / "feature_cp949.md").write_bytes("# 기능\n\n## 한글 제목\n본문\n".encode("cp949"))
+            self.assertEqual([c.metadata["doc_id"] for c in load_chunks(d, ())], ["feature_ok.md#결재선"])
+            self.assertEqual(knowledge_report(d, ())["empty_files"], ["feature_cp949.md"])
 
     def test_custom_dir_with_rule_ids_and_plain_headings(self) -> None:
         from src.guards import load_rule_ids

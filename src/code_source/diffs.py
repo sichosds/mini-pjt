@@ -322,6 +322,9 @@ def apply_diff(root: Path, files: list[FileDiff]) -> ApplyResult:
         except UnicodeDecodeError:
             res.warnings.append(f"{label}: UTF-8 이 아닌 파일이라 적용하지 못했습니다")
             res.files.append(AppliedFile(label, fd.status, fd.added, fd.removed, ok=False))
+        except OSError as e:  # 폴더와 같은 이름의 파일, 이 서버 OS 에서 쓸 수 없는 파일 이름(Windows 의 `?`·`*` 등) 등: 그 파일만 건너뛴다
+            res.warnings.append(f"{label}: 서버 작업공간에 쓸 수 없는 경로라 건너뜁니다({type(e).__name__})")
+            res.files.append(AppliedFile(label, fd.status, fd.added, fd.removed, ok=False))
     return res
 
 

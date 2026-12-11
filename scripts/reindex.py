@@ -20,12 +20,15 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 DEFAULT_URL = os.environ.get("REINDEX_URL", "http://127.0.0.1:8000")
+# 서버는 같은 PC 에 있다. 사내 프록시 환경 변수(HTTP_PROXY)를 따르면 요청이 프록시로 가서 서버를 못 찾거나
+# 프록시가 붙인 X-Forwarded-For 때문에 403 이 나므로, 프록시 없이 직접 연결한다.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def server_is_up(url: str) -> bool:
     """서버의 /health 에 응답하는지 확인한다."""
     try:
-        with urllib.request.urlopen(f"{url}/health", timeout=3) as r:
+        with _OPENER.open(f"{url}/health", timeout=3) as r:
             return r.status == 200
     except (urllib.error.URLError, OSError, ValueError):
         return False
@@ -48,7 +51,7 @@ def ask_server(url: str) -> dict:
     if key:
         req.add_header("X-Admin-Key", key)
     try:
-        with urllib.request.urlopen(req, timeout=1800) as r:
+        with _OPENER.open(req, timeout=1800) as r:
             return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         try:
@@ -56,6 +59,8 @@ def ask_server(url: str) -> dict:
         except (ValueError, OSError):
             body = {}
         return {"ok": False, "error": body.get("error") or f"서버가 {e.code} 로 응답했습니다"}
+    except (urllib.error.URLError, OSError, ValueError) as e:  # 대기 한도 초과·연결 끊김: 서버 쪽 갱신은 계속될 수 있다
+        return {"ok": False, "error": f"서버 응답을 받지 못했습니다({type(e).__name__}). 서버 로그를 확인하고 잠시 뒤 다시 실행해 주세요"}
 
 
 def run_direct() -> dict:
@@ -81,7 +86,7 @@ def show(result: dict, via: str) -> int:
     if result.get("seconds") is not None:
         print(f"  걸린 시간 {result['seconds']}초")
     if result.get("empty_files"):
-        print(f"\n주의: 조각이 하나도 안 나온 파일 {len(result['empty_files'])}개 (내용이 비어 있는 문서입니다)")
+        print(f"\n주의: 조각이 하나도 안 나온 파일 {len(result['empty_files'])}개 (내용이 비었거나 UTF-8 이 아닌 문서입니다)")
         for name in result["empty_files"][:20]:
             print(f"   - {name}")
     if result.get("renumbered_titles"):
@@ -107,7 +112,11 @@ def main() -> int:
         return show(ask_server(url), "서버 반영")
     if not args.direct:
         print(f"서버({url})가 꺼져 있어 직접 적재합니다. 서버는 다음에 켤 때 이 결과를 씁니다.")
-    return show(run_direct(), "직접 적재")
+    try:
+        result = run_direct()
+    except Exception as e:  # noqa: BLE001 - 자격 증명·임베딩 오류 등을 traceback 대신 안내로 보여 준다
+        result = {"ok": False, "error": f"직접 적재하지 못했습니다({type(e).__name__}). `python -m src.ops.doctor` 로 임베딩 설정을 점검해 주세요"}
+    return show(result, "직접 적재")
 
 
 if __name__ == "__main__":

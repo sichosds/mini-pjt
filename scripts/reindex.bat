@@ -8,5 +8,8 @@ if exist ".venv\Scripts\python.exe" (
 ) else (
     python -X utf8 -W ignore scripts\reindex.py %*
 )
+set RC=%ERRORLEVEL%
 echo.
-pause
+REM Set REINDEX_NOPAUSE=1 (e.g. Task Scheduler) to skip pause; the exit code is passed through.
+if not defined REINDEX_NOPAUSE pause
+exit /b %RC%

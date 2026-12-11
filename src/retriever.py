@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import logging
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -15,6 +16,8 @@ from typing import Any
 from langchain_core.documents import Document
 
 from src.core.settings import COLLECTION_NAME, Settings, get_settings
+
+logger = logging.getLogger(__name__)
 
 _RULE_HEADING = re.compile(r"^((?:CR|FD)-[A-Z]{2,3}-\d{3})\s+(.*)$")
 _IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9]+)*")
@@ -174,7 +177,12 @@ def load_chunks(data_dir: Path | str | None = None, rule_prefixes: tuple[str, ..
     files, _ = iter_knowledge_files(root, s)
     for md in files:
         rel = md.relative_to(root).as_posix()
-        meta, text = _split_frontmatter(md.read_text(encoding="utf-8-sig"))
+        try:
+            raw = md.read_text(encoding="utf-8-sig")
+        except (UnicodeDecodeError, OSError) as e:  # CP949 로 저장한 문서 하나가 RAG·리뷰 전체를 멈추지 않게 건너뛴다(점검 보고의 empty_files 에 나온다)
+            logger.warning("지식 문서를 읽지 못해 건너뜁니다: %s (%s)", rel, type(e).__name__)
+            continue
+        meta, text = _split_frontmatter(raw)
         title_m = re.search(r"^#\s+(.+)$", text, re.M)
         title = meta.get("title") or (title_m.group(1).strip() if title_m else md.stem)
         tags = meta.get("tags", "")
@@ -305,7 +313,7 @@ def build_vectorstore(
 
 
 def knowledge_report(data_dir: Path | str | None = None, rule_prefixes: tuple[str, ...] | None = None) -> dict[str, Any]:
-    """지식 폴더 점검: 읽은 파일 수, 제외한 파일 수(index.md 등), 조각 수, 조각이 하나도 안 나온 파일(내용이 빈 문서), 번호를 붙여 구분한 제목."""
+    """지식 폴더 점검: 읽은 파일 수, 제외한 파일 수(index.md 등), 조각 수, 조각이 하나도 안 나온 파일(내용이 비었거나 UTF-8 이 아닌 문서), 번호를 붙여 구분한 제목."""
     s = get_settings()
     root = Path(data_dir) if data_dir is not None else Path(s.knowledge_dir)
     docs = load_chunks(root, rule_prefixes)
