@@ -1,6 +1,6 @@
 # 1차 평가 보고서 (Day 9)
 
-- 실행: `evaluation/run_eval.py --repeat 3 --ragas`, 실서버(`http://127.0.0.1:8000`, Bedrock Sonnet 4.5), 18문항 × 3회. 원본 결과는 `evaluation/results/round1.json`, 진행 로그는 `round1.log`.
+- 실행: `evaluation/run_eval.py --repeat 3 --ragas`, 실서버(`http://127.0.0.1:8000`, Bedrock Sonnet 4.5), 18문항 × 3회. 원본 결과는 `evaluation/results/round1.json`(진행 로그 `round1.log` 는 `*.log` 제외 규칙으로 제출물에 넣지 않았다).
 - 대상: 더미 제품 `leave-approval-api`(HEAD `c42ac30`)와 `evaluation/scenarios/` 의 diff 18개. 교육용 더미 데이터입니다.
 - 이 평가는 후속 질문·채팅 방어 기능을 넣기 전(리뷰 파이프라인 기준)이다. 개선 루프(2차)는 아직 시작하지 않았다.
 

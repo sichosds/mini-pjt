@@ -15,3 +15,7 @@
 | `feature_leave_balance.md` | FD-BL | 연차 발생·이월·갱신 |
 | `feature_notification.md` | FD-NT | 알림 |
 | `feature_config_files.md` | FD-CF | 설정 파일을 바꿀 때 함께 고칠 곳 |
+
+## 대상 레포 사본(`leave-approval-api.bundle`)
+
+평가·시연을 GitHub 토큰 없이 재현하기 위한 대상 레포의 git bundle 입니다(HEAD `c42ac30`, `evaluation/scenarios/scenarios.json` 의 `head_sha` 와 같음). 서버 `.env` 에 `REPO_LOCAL_PATH=data/leave-approval-api.bundle` 을 주면 서버가 GitHub 대신 여기서 HEAD 를 가져옵니다. 지식 문서가 아니라 RAG 적재 대상이 아닙니다(`*.md` 만 적재).

@@ -2,7 +2,7 @@
 
 > 어떻게 만드는가를 적는 문서입니다. 무엇을 왜 만드는가는 @SERVICE.md 가 기준(SSOT)입니다.
 > 두 문서가 충돌하면 SERVICE.md 를 따르고, 이 문서를 고칩니다.
-> 참고 자료(과거 실습 요약·함정 모음)는 @Docs/PREP_NOTES.md.
+> 참고 자료(과거 실습 요약·함정 모음)는 @Docs/PREP_NOTES.md (로컬 전용: `Docs/` 는 .gitignore 라 제출 레포에는 없다).
 
 ## 기술 스택 (고정 — 임의 변경 금지)
 - Python, LangChain, LangGraph (검증 환경: Python 3.14, langchain 1.5, langgraph 1.2)
@@ -28,8 +28,11 @@ src/code_source/    코드 소스 (diffs.py: diff 파싱·적용, workspace.py: 
 src/chat/           후속 질문 (followup.py, chat_guards.py, review_store.py)
 src/ops/            운영 (access_log.py: 접속 로그·보관, limits.py: 본문 크기·IP별 분당 요청 제한, doctor.py: 설정 점검 `python -m src.ops.doctor`)
 scripts/            운영 실행기 (reindex.bat·reindex.sh·reindex.py: 지식 문서 RAG 최신화, 서버 재시작 불필요)
-data/               사용한 문서와 데이터 (더미면 "교육용 더미 데이터입니다" 명시)
-evaluation/         test_queries.csv, run_eval.py, round1_report.md, round2_report.md
+frontend/           브라우저 화면 (index·diff·result 3페이지, 정적 ES 모듈. vendor/ 와 THIRD_PARTY_NOTICES: 서드파티 라이브러리와 고지)
+data/               사용한 문서와 데이터 (더미면 "교육용 더미 데이터입니다" 명시. leave-approval-api.bundle: 토큰 없이 재현하는 대상 레포 사본)
+demo/               시연용 폴더 생성기 (make_demo_repo.py → demo/work, work 는 커밋하지 않는다)
+evaluation/         test_queries.csv, run_eval.py, round1_report.md, round2_report.md,
+                    test_guardrails.py(가드레일 단위 테스트), scenarios/(diff·정답지·scenarios.json), results/(보고서가 인용하는 결과 JSON)
 SERVICE.md  README.md  requirements.txt  .env.example
 ```
 
@@ -75,4 +78,4 @@ SERVICE.md  README.md  requirements.txt  .env.example
 - 기존 파일을 통째로 다시 쓰지 않는다. 바뀐 부분만 고친다.
 - 평가셋 문항에만 맞춘 하드코딩을 하지 않는다(질문 문자열 매칭으로 답을 내는 행위 금지).
 - 승인 없이 외부 사이트에 접속하거나 패키지를 임의로 추가 설치하지 않는다. 의존성은 `requirements.txt` 에 반영한다.
-- `Docs/` 의 PDF 는 커밋하지 않는다(.gitignore).
+- `Docs/` 는 커밋하지 않는다(.gitignore. PDF 원본·발표 초안·PREP_NOTES 포함).

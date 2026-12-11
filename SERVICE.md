@@ -28,7 +28,7 @@
   3. 서버는 GitHub 에서 `head_sha` 를 fetch·checkout 하고 diff 를 덮어쓴 **읽기 전용 전용 작업공간**을 만든다. 사용자의 작업 폴더와 별개다.
   4. 대상 레포는 **비공개**다. 서버가 레포 1개에 읽기(contents:read)만 허용한 공용 토큰 하나를 `.env` 에 두고 사용한다. 사용자별 토큰·로그인은 두지 않고(범위 밖), 토큰은 프론트로 보내지 않는다.
   4-1. **환경 전환(설정만으로)**: 기본값은 Amazon Bedrock·github.com·`./data` 이고, 사내 독립 환경으로 옮길 때 코드 수정 없이 `.env` 로 바꾼다(`.env.example` 에 항목별 설명). ① LLM: `LLM_PROVIDER`(`bedrock`|`openai`=OpenAI 호환 API)·`LLM_MODEL`·`LLM_ENDPOINT_URL`·`LLM_API_KEY` ② 임베딩: `EMBED_PROVIDER`·`EMBED_MODEL`·`EMBED_ENDPOINT_URL`·`EMBED_API_KEY`(모델을 바꾸면 컬렉션 이름이 달라져 새로 적재한다) ③ 코드 소스: `GIT_ALLOWED_HOSTS`(서버 토큰을 보내도 되는 git 호스트, 요청의 `repo_url` 이 그 밖이면 거절)·`GIT_AUTH_MODE`(`basic`|`bearer`|`none`)·`GIT_TOKEN`(GitHub Enterprise 도 이 방식) ④ 지식 문서: `KNOWLEDGE_DIR`(`*.md`, 하위 폴더 포함. `## 제목` 단위로 나누고 `## CR-SQL-001 제목` 형식이면 규칙 ID 인용 검증. LLM 위키 형태도 읽는다: frontmatter 의 title·tags 반영, `[[링크]]` 를 글자로 바꿔 `관련:` 줄로 남김, `##` 없는 문서는 통째로 한 조각, 긴 섹션은 `###`·문단으로 분할, index.md·log.md·CLAUDE.md·AGENTS.md·`raw/` 등은 제외. 상세·한계는 README "LLM 위키 적재") ⑤ 사내 인증서: `TLS_CA_BUNDLE`. 설정 후 `python -m src.ops.doctor` 로 LLM·**도구 호출·구조화 출력 지원**·임베딩·git·폴더를 점검한다(사내 모델이 도구 호출을 지원해야 이 서비스가 동작한다).
-  5. 코드 소스는 두 가지를 지원한다: ① 비공개 GitHub(`repo_url` + 서버 토큰) ② 서버 설정으로 지정한 **로컬 레포 경로**. 제출물은 public 레포라 채점자에게 토큰이 없으므로, 제출물에 더미 제품 레포 사본(형식은 구현 시 정한다, 예: git bundle)을 넣어 ②로 토큰 없이 같은 평가를 재현할 수 있게 한다. ②에서도 `head_sha` 가 없으면 정책 5 대로 안내한다.
+  5. 코드 소스는 두 가지를 지원한다: ① 비공개 GitHub(`repo_url` + 서버 토큰) ② 서버 설정으로 지정한 **로컬 레포 경로**. 제출물은 public 레포라 채점자에게 토큰이 없으므로, 제출물에 더미 제품 레포 사본(git bundle `data/leave-approval-api.bundle`, 서버 `.env` 의 `REPO_LOCAL_PATH` 로 지정)을 넣어 ②로 토큰 없이 같은 평가를 재현할 수 있게 한다. ②에서도 `head_sha` 가 없으면 정책 5 대로 안내한다.
 - 도구 (첫 버전은 3개):
   - `retrieve_docs` — 코딩 규칙·feature 문서 RAG 검색
   - `read_file` — 전용 작업공간의 파일 읽기

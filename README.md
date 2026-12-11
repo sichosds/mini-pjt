@@ -44,8 +44,8 @@ curl -X POST localhost:8000/query -H "Content-Type: application/json" -d '{"ques
 ```
 - **GitHub 토큰 없이 재현하기**: 대상 레포는 비공개라 토큰이 없으면 HEAD 를 가져올 수 없습니다. 서버 `.env` 에 `REPO_LOCAL_PATH=data/leave-approval-api.bundle`(프로젝트 루트 기준 상대 경로 가능)을 넣으면 서버가 GitHub 대신 제출물에 든 번들에서 HEAD 를 가져옵니다. 평가(`run_eval.py`)와 시연 모두 이 설정으로 같은 결과를 재현합니다.
 - `question` 에는 `repo_url:`·`head_sha:` 두 줄, 빈 줄, diff 를 넣습니다. 브라우저 화면(`http://localhost:8000/`)이 이것을 대신 만들어 줍니다.
-- 단위 테스트(Bedrock·GitHub 없이 돈다): `python -m unittest evaluation.test_guardrails`
-- 평가(서버를 띄운 뒤, 토큰이 없으면 위 `REPO_LOCAL_PATH` 설정 필요): `python evaluation/run_eval.py --repeat 3 --name round2 [--ragas]`
+- 단위 테스트(Bedrock·GitHub 없이 돈다): `python -m unittest evaluation.test_guardrails`(98개)
+- 평가(서버를 띄운 뒤, 토큰이 없으면 위 `REPO_LOCAL_PATH` 설정 필요): `python evaluation/run_eval.py --repeat 3 --name round2 [--ragas]`. 저장된 결과에 RAGAS 만 다시 매기려면 `--ragas-from evaluation/results/<이름>.json --name <저장 이름>`
 
 ### 시연용 폴더 (외부 레포 없이 화면 시연)
 화면은 "git 폴더를 고르면 HEAD 와 비교해 변경을 잡는" 방식이라, 시연에는 변경이 들어 있는 폴더가 필요합니다. 번들(`data/leave-approval-api.bundle`)에서 제품 레포를 복원하고 시나리오 변경을 **커밋 없이 작업 트리에만** 적용한 폴더를 만듭니다.
@@ -190,16 +190,16 @@ python scripts/reindex.py            # 위 실행기와 같다(--url 로 서버 
   - 수천 파일 규모 레포의 속도와 실제 브라우저 끌어다 놓기에서의 CRLF 는 확인하지 못했습니다.
 
 ## 핵심 코드 위치
-- `src/agent.py:423` — 메인 에이전트 그래프(`build`, `StateGraph`), `:284` 도구를 쓰는 리뷰어(`create_agent`), `:340` 구조화 출력 종합
-- `src/tools.py:47` — 도메인 도구 3개(`make_tools`: `retrieve_docs`·`read_file`·`grep_code`)
-- `src/retriever.py:156` — RAG 파이프라인(`get_retriever`: BM25 + 벡터 하이브리드), `:29` 청킹(`load_chunks`)
-- `src/api.py:175` — `POST /query`, `:231` `POST /followup`, `:266` `GET /progress/{id}`
+- `src/agent.py:434` — 메인 에이전트 그래프(`build`, `StateGraph`), `:289` 도구를 쓰는 리뷰어(`create_agent`), `:351` 구조화 출력 종합
+- `src/tools.py:51` — 도메인 도구 3개(`make_tools`: `retrieve_docs`·`read_file`·`grep_code`)
+- `src/retriever.py:379` — RAG 파이프라인(`get_retriever`: BM25 + 벡터 하이브리드), `:162` 청킹(`load_chunks`)
+- `src/api.py:206` — `POST /query`, `:265` `POST /followup`, `:303` `GET /progress/{id}`
 - `src/guards.py:52` — 비밀 값 마스킹, `:114` 지시문 탐지, `:132` 경로 가드, 인용 검증(`code_ref_ok`·`check_text_citations`)
 - `src/chat/chat_guards.py:130`·`src/chat/followup.py` — 후속 질문 입력 방어와 답변
-- `src/code_source/workspace.py:206` — 읽기 전용 작업공간(`prepare_workspace`), 사내 git 허용 호스트·인증
+- `src/code_source/workspace.py:210` — 읽기 전용 작업공간(`prepare_workspace`), 사내 git 허용 호스트·인증
 - `src/tracing.py:206` — trace 수집(`TraceCollector`)
 - `src/ops/access_log.py` — 접속 로그·리뷰 .md 보관, `src/ops/doctor.py` — 설정 점검
-- `evaluation/run_eval.py:136` — 채점(`judge`, `evaluate_row`:171, `run_ragas`:241)
+- `evaluation/run_eval.py:136` — 채점(`judge`, `evaluate_row`:171, `run_ragas`:252)
 - `frontend/git_diff.js` — 브라우저에서 HEAD 대비 diff 생성(`isomorphic-git` + 자체 비교)
 - `frontend/result_page.js`·`frontend/chat_panel.js` — 리뷰 결과 화면과 추가 질문 패널
 - `frontend/api_client.js` — `/query`·`/progress`·`/followup`·`/health` 호출

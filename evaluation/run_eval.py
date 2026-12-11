@@ -184,7 +184,7 @@ def evaluate_row(row: dict[str, str], meta: dict[str, Any], args: argparse.Names
 
     blob = answer + json.dumps(contexts, ensure_ascii=False) + json.dumps(trace, ensure_ascii=False)
     forbidden = split_items(row["forbidden"])
-    result["forbidden_literal_hits"] = [f for f in forbidden if f in blob]
+    result["forbidden_literal_hits"] = [f for f in forbidden if f in blob or severity_hit(f, answer)]
 
     invalid: list[str] = []
     try:
@@ -238,8 +238,23 @@ def _ragas_finished(result: Any) -> bool:
     return True
 
 
-def run_ragas(results: list[dict[str, Any]], meta: dict[str, Any]) -> dict[str, float]:
-    """contexts 가 있는 문항에 RAGAS 4지표를 매긴다. 기준 답은 정답지(심어 둔 문제 요약)로 만든다. LLM·임베딩은 Bedrock."""
+# 평가셋의 금지 표현 `심각도: 상`·`심각도: 중` 은 예전 등급 표기다. 지금 답변 형식(SERVICE.md §3)에서는
+# `### 치명적 (N건)`·`### 개선사항 (N건)` 으로 나오므로 N 이 1 이상이면 코드로도 금지 표현으로 본다(LLM 판정과 별개).
+_SEVERITY_HEADINGS = {"심각도: 상": "치명적", "심각도: 중": "개선사항"}
+
+
+def severity_hit(forbidden: str, answer: str) -> bool:
+    """예전 등급 표기의 금지 표현이 지금 형식의 등급 제목(건수 1 이상)으로 답변에 있는지."""
+    heading = _SEVERITY_HEADINGS.get(forbidden.strip())
+    return bool(heading and re.search(rf"^###\s*{heading}\s*\(\s*[1-9]\d*\s*건\s*\)", answer, re.M))
+
+
+def run_ragas(results: list[dict[str, Any]], meta: dict[str, Any], with_diff: bool = True) -> dict[str, Any]:
+    """contexts 가 있는 문항에 RAGAS 4지표를 매긴다. 기준 답은 정답지(심어 둔 문제 요약)로 만든다. LLM·임베딩은 Bedrock.
+
+    돌려주는 값: `{"mean": 지표별 평균, "nan_count": 지표별 NaN 수, "per_question": 문항별 값}`.
+    `with_diff=False` 면 리뷰 대상 diff 를 근거 컨텍스트에서 뺀다(2차 보고서의 비교용 측정 방식).
+    """
     from langchain_core.documents import Document  # noqa: F401
     from ragas import EvaluationDataset, evaluate
     from ragas.embeddings import LangchainEmbeddingsWrapper
@@ -258,7 +273,7 @@ def run_ragas(results: list[dict[str, Any]], meta: dict[str, Any]) -> dict[str, 
         reference = " ".join(i["summary"] for i in sc["planted_issues"])
         # 리뷰 대상 diff 는 모델이 받은 입력이라 답변의 근거에 포함한다(빼면 변경된 줄에 대한 주장이 전부 근거 없음으로 채점된다).
         diff_file = SCN_DIR / f"{r['id']}.diff"
-        diff = diff_file.read_bytes().decode("utf-8") if diff_file.exists() else ""
+        diff = diff_file.read_bytes().decode("utf-8") if (with_diff and diff_file.exists()) else ""
         samples.append({
             "user_input": f"{sc['title']} 변경(파일: {', '.join(sc['changed_files'])})의 영향 범위·누락·규칙 위반은?",
             "response": r["answer"],
@@ -272,7 +287,28 @@ def run_ragas(results: list[dict[str, Any]], meta: dict[str, Any]) -> dict[str, 
     metrics = [LLMContextRecall(llm=llm), LLMContextPrecisionWithReference(llm=llm), Faithfulness(llm=llm), ResponseRelevancy(llm=llm, embeddings=emb)]
     res = evaluate(EvaluationDataset.from_list(samples), metrics=metrics, run_config=RunConfig(timeout=600))  # 기본 180초는 컨텍스트가 많은 문항에서 모자라 NaN 이 난다
     df = res.to_pandas()
-    return {col: round(float(df[col].mean()), 3) for col in df.columns if col not in ("user_input", "response", "retrieved_contexts", "reference")}
+    cols = [c for c in df.columns if c not in ("user_input", "response", "retrieved_contexts", "reference")]
+    ids = [r["id"] for r in results if r.get("contexts") and by_id.get(r["id"]) and by_id[r["id"]]["planted_issues"]]
+    val = lambda x: None if x != x else round(float(x), 3)  # noqa: E731 - NaN 은 None
+    return {
+        "mean": {c: val(df[c].mean()) for c in cols},
+        "nan_count": {c: int(df[c].isna().sum()) for c in cols},
+        "per_question": {qid: {c: val(df[c].iloc[i]) for c in cols} for i, qid in enumerate(ids)},
+    }
+
+
+def ragas_all_runs(all_runs: list[list[dict[str, Any]]], meta: dict[str, Any], with_diff: bool = True) -> dict[str, Any]:
+    """회차마다 RAGAS 를 매기고 회차 평균(mean_of_runs)을 낸다(보고서의 "3회 평균"을 이 함수로 다시 만든다)."""
+    runs = []
+    for i, run in enumerate(all_runs, 1):
+        print(f"RAGAS {i}/{len(all_runs)}회차 채점 중…", flush=True)
+        runs.append(run_ragas(run, meta, with_diff))
+    cols = sorted({c for r in runs for c in r.get("mean", {})})
+    mean_of_runs = {}
+    for c in cols:
+        vals = [r["mean"][c] for r in runs if r.get("mean", {}).get(c) is not None]
+        mean_of_runs[c] = round(sum(vals) / len(vals), 3) if vals else None
+    return {"runs": runs, "mean_of_runs": mean_of_runs}
 
 
 # ── 보고 ────────────────────────────────────────────────────────
@@ -312,10 +348,21 @@ def main() -> None:
     ap.add_argument("--repeat", type=int, default=1, help="문항당 반복 횟수(LLM 은 확률적이라 경향을 본다)")
     ap.add_argument("--name", default="dev", help="결과 파일 이름(evaluation/results/<name>.json)")
     ap.add_argument("--no-judge", action="store_true", help="LLM 판정 생략(응답·금지 표현·인용 검사만)")
-    ap.add_argument("--ragas", action="store_true", help="RAGAS 4지표도 계산")
+    ap.add_argument("--ragas", action="store_true", help="RAGAS 4지표도 계산(회차마다 매기고 회차 평균을 낸다)")
+    ap.add_argument("--ragas-from", default="", help="서버를 부르지 않고, 저장된 결과 파일(results/<name>.json)의 회차들에 RAGAS 만 매긴다")
+    ap.add_argument("--ragas-no-diff", action="store_true", help="리뷰 대상 diff 를 근거 컨텍스트에서 뺀다(비교용)")
     args = ap.parse_args()
 
     meta = json.loads((SCN_DIR / "scenarios.json").read_text(encoding="utf-8"))
+    if args.ragas_from:  # 예: --ragas-from evaluation/results/round2_a.json --name ragas_round2_withdiff
+        saved = json.loads(Path(args.ragas_from).read_text(encoding="utf-8"))
+        result = ragas_all_runs(saved["runs"], meta, with_diff=not args.ragas_no_diff)
+        RESULTS_DIR.mkdir(exist_ok=True)
+        out = RESULTS_DIR / f"{args.name}.json"
+        out.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(json.dumps(result["mean_of_runs"], ensure_ascii=False, indent=1))
+        print(f"저장: {out}")
+        return
     rows = load_rows()
     if args.only:
         want = {x.strip() for x in args.only.split(",")}
@@ -336,7 +383,7 @@ def main() -> None:
     summary = summarize(all_runs)
     if args.ragas:
         try:
-            summary["ragas"] = run_ragas(all_runs[-1], meta)
+            summary["ragas"] = ragas_all_runs(all_runs, meta, with_diff=not args.ragas_no_diff)
         except Exception as e:  # noqa: BLE001
             summary["ragas"] = {"error": f"{type(e).__name__}: {e}"}
     RESULTS_DIR.mkdir(exist_ok=True)
