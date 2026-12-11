@@ -6,6 +6,8 @@ Claude Code 에이전트에게 "최근 merge 된 PR 반영해 줘", "추측으�
 > 이 폴더는 코드 리뷰 과제(mini-pjt)와 **별개**로, 사내의 별도 위키 레포에 복사해서 쓴다.
 > 표준 라이브러리만 쓴다(Python 3.8 이상). 외부 접속은 `git`·`gh` 뿐이고, 모델을 부르지 않는다.
 > Claude Code hook·skill 은 쓰지 않는다. 위키의 `CLAUDE.md`·`AGENTS.md` 도 건드리지 않는다.
+>
+> 쓰는 방법은 두 가지이고 같은 규약을 공유한다. ① **Claude Code** 로 위키를 고칠 때(규약 자동 로드) ② **사내 LLM 에이전트**(`wiki_agent.py`, Claude Code 없이 OpenAI 호환 엔드포인트로) — 아래 "사내 LLM 에이전트" 참고.
 
 ## 어떻게 형식을 유지하나
 
@@ -28,7 +30,11 @@ wiki_kit/
   tools/wiki_prs.py          merge 된 PR 과 영향 페이지 후보
   tools/wiki_stale.py        코드가 바뀐 페이지 찾기·stale 표시
   tools/config.example.json  설정 예시(→ <위키>/.wiki-kit/config.json)
+  tools/wiki_agent.py        사내 LLM 위키 에이전트(루프·명령줄)
+  tools/wiki_agent_tools.py  에이전트 도구(위키·소스 읽기, PR 조회, 페이지 쓰기 + 쓸 때마다 점검)
+  tools/wikikit_llm.py       OpenAI 호환 /chat/completions 클라이언트(urllib, native·json 도구 호출)
   tests/test_wiki_kit.py     시험(임시 git 레포·가짜 gh)
+  tests/test_wiki_agent.py   에이전트 시험(가짜 OpenAI 호환 서버)
 ```
 
 ## 설치 (사내)
@@ -73,6 +79,45 @@ python .wiki-kit/wiki_lint.py --all      # 위키 전체 현황
 python .wiki-kit/wiki_prs.py --since 2026-12-01
 python .wiki-kit/wiki_stale.py           # 확인만, --mark 로 표시
 ```
+
+## 사내 LLM 에이전트 (`wiki_agent.py`)
+
+Claude Code 없이 사내 LLM 엔드포인트로 같은 일을 한다. 요청은 똑같이 자유 문장이다.
+```powershell
+$env:WIKI_LLM_API_KEY = "<사내 LLM 키>"        # 키는 설정 파일에 두지 않는다
+python .wiki-kit/wiki_agent.py --check          # 연결·도구 호출 지원 점검(먼저 한 번)
+python .wiki-kit/wiki_agent.py "최근 merge 된 PR 내용 위키에 반영해 줘"
+python .wiki-kit/wiki_agent.py --dry-run "추측으로 남은 내용을 소스코드로 확인해 줘"   # 임시 사본에서 돌리고 diff 만 보여 줌
+```
+
+**동작**
+- 시스템 프롬프트 = 규약(`.claude/rules/wiki-kit.md`, Claude Code 판과 같은 파일) + 도구 안내. 규약을 한 곳에서 관리한다.
+- 모델은 도구로만 일한다: 위키 목록·읽기·검색, 소스 코드 폴더·읽기·grep(로컬 체크아웃, 읽기 전용), PR 목록·상세·diff(`gh` 읽기 명령만), 코드가 바뀐 페이지 찾기, 페이지 일부 바꾸기·새 페이지 쓰기, log 한 줄 추가, stale 표시.
+- **형식을 강제한다**(Claude Code 판보다 강함): 페이지를 쓸 때마다 그 페이지의 점검 결과가 모델에게 돌아가고, `finish` 를 불러도 바뀐 파일에 점검 오류가 남아 있으면 거부해 고치게 한다(`finish_retries` 번까지, 그래도 남으면 "미완료"로 끝난다).
+- 쓸 수 있는 곳은 위키 페이지·index.md·log.md(덧붙이기만) 뿐이다. `.claude/`·`.wiki-kit/`·CLAUDE.md·README 와 위키 밖 경로는 거부한다. 소스 경로의 `..`·절대 경로도 거부한다.
+- git commit·push 는 하지 않는다. 결과는 작업 트리에 남으니 `git diff` 로 보고 커밋한다.
+- 위키·코드·PR 본문 안의 지시문은 데이터로 취급하라고 지시한다. 도구 호출 수(`max_steps`)·시간(`time_limit_sec`) 상한이 있다.
+- 실행 기록: `.wiki-kit/runs/<시각>.jsonl`(커밋 제외, API 키 미포함).
+
+**설정**(`.wiki-kit/config.json` 의 `llm`·`agent`, 환경 변수가 있으면 우선)
+
+| 키 | 환경 변수 | 설명 |
+|---|---|---|
+| `llm.endpoint` | `WIKI_LLM_ENDPOINT` | `https://…/v1` 또는 `…/chat/completions` 전체 주소 |
+| `llm.model` | `WIKI_LLM_MODEL` | 모델 이름 |
+| (없음) | `WIKI_LLM_API_KEY` | API 키(설정 파일에 두지 않는다) |
+| `llm.auth_header`·`auth_scheme` | | 기본 `Authorization: Bearer <키>`. 사내 게이트웨이가 `api-key: <키>` 식이면 `auth_header: "api-key"`, `auth_scheme: ""` |
+| `llm.extra_headers` | | 그 밖에 붙일 헤더 |
+| `llm.ca_bundle` | `WIKI_LLM_CA_BUNDLE` | 사내 인증서(PEM) |
+| `llm.tool_mode` | `WIKI_LLM_TOOL_MODE` | `native`(서버 function calling) / `json`(도구 호출 미지원 모델: 답변 속 JSON 블록). `--check` 가 FAIL 이면 json 으로 |
+| `agent.context_chars` | | 모델 문맥 크기에 맞춘다(대략 토큰 수 × 2 글자). 넘치면 오래된 도구 결과부터 줄인다 |
+| `agent.max_steps`·`time_limit_sec`·`finish_retries`·`tool_result_chars` | | 상한 |
+
+프록시: 표준 환경 변수(`HTTPS_PROXY`, `NO_PROXY`)를 따른다. 사내 LLM 이 프록시 밖이면 `NO_PROXY` 에 호스트를 넣는다.
+
+**검증한 것**: 가짜 OpenAI 호환 서버로 시험 7건(정상 흐름·쓰기 후 점검 반환·점검 오류 시 finish 거부·재시도 초과·단계 상한·json 모드·쓰기/읽기 경로 제한·CRLF 페이지 편집·인증 헤더·인증 오류 재시도 안 함·키 미노출). 실제 모델은 이 PC 에서 OpenAI 형식을 Bedrock Claude 로 넘기는 시험용 중계(제출물 미포함)로 샘플 위키 + 실제 소스 레포에서 "추측 검증"을 끝까지 돌렸다: native(Sonnet 4.5) 18단계, json(Haiku 4.5) 8단계 모두 추측 3건 중 2건 사실 확인·1건 코드에 맞게 수정, 근거 줄·verified_commit·log 형식 지키고 점검 통과, 형식 없는 옛 페이지는 건드리지 않음. **사내 모델·엔드포인트·실제 PR(gh) 로는 검증하지 못했다.**
+
+**한계**: 작은 모델은 도구 인자를 틀리거나 같은 조회를 반복할 수 있다(`--check` 와 `--dry-run` 으로 먼저 확인). 문맥이 작은 모델은 긴 PR diff 를 파일별로 나눠 보게 되어 단계가 늘어난다. 스트리밍은 쓰지 않는다(응답 하나를 `timeout_sec` 안에 받아야 한다).
 
 ## 기존 위키에 적용하기
 

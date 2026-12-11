@@ -16,5 +16,29 @@
   "exclude_files": ["readme.md", "index.md", "log.md", "claude.md", "agents.md"],
   "exclude_dirs": [".git", ".claude", ".wiki-kit", ".obsidian", ".trash", "node_modules", "raw", "assets"],
   "log_file": "log.md",
-  "index_file": "index.md"
+  "index_file": "index.md",
+  "llm": {
+    "_설명": "wiki_agent.py(사내 LLM 위키 에이전트)용. OpenAI 호환 /chat/completions 엔드포인트. API 키는 여기 두지 말고 환경 변수 WIKI_LLM_API_KEY 로 준다",
+    "endpoint": "https://llm.example.com/v1",
+    "model": "사내-모델-이름",
+    "auth_header": "Authorization",
+    "auth_scheme": "Bearer",
+    "extra_headers": {},
+    "ca_bundle": "",
+    "verify_tls": true,
+    "tool_mode": "native",
+    "_tool_mode": "native = 서버의 function calling(tools) 사용, json = 도구 호출을 지원하지 않는 모델용(답변 속 JSON 블록). --check 로 확인",
+    "timeout_sec": 180,
+    "max_retries": 3,
+    "temperature": 0,
+    "max_tokens": 4096
+  },
+  "agent": {
+    "_설명": "에이전트 상한. context_chars 는 모델 문맥 크기에 맞춰 줄인다(대략 토큰 수 x 2 글자)",
+    "max_steps": 60,
+    "time_limit_sec": 1800,
+    "finish_retries": 3,
+    "context_chars": 60000,
+    "tool_result_chars": 12000
+  }
 }

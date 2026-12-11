@@ -75,15 +75,19 @@ def source_dir(root: Path, cfg: Dict[str, Any]) -> Optional[Path]:
 # ── 실행 ────────────────────────────────────────────────────────
 
 
-def run(cmd: List[str], cwd: Optional[Path] = None, env: Optional[Dict[str, str]] = None, check: bool = True) -> str:
+def run(cmd: List[str], cwd: Optional[Path] = None, env: Optional[Dict[str, str]] = None, check: bool = True,
+        timeout: Optional[float] = None) -> str:
     """명령을 실행해 표준 출력을 UTF-8 문자열로 돌려준다. 실패하면 RuntimeError(표준 오류 앞부분 포함)."""
     full_env = dict(os.environ)
     full_env.update(env or {})
     full_env.setdefault("GIT_TERMINAL_PROMPT", "0")
     try:
-        proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=full_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=full_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=timeout)
     except FileNotFoundError:
         raise RuntimeError(f"명령을 찾지 못했습니다: {cmd[0]}")
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"{cmd[0]} 이 {timeout}초 안에 끝나지 않았습니다")
     out = proc.stdout.decode("utf-8", "replace")
     if check and proc.returncode != 0:
         err = proc.stderr.decode("utf-8", "replace").strip()
@@ -91,16 +95,16 @@ def run(cmd: List[str], cwd: Optional[Path] = None, env: Optional[Dict[str, str]
     return out
 
 
-def git(args: List[str], cwd: Path, check: bool = True) -> str:
+def git(args: List[str], cwd: Path, check: bool = True, timeout: Optional[float] = None) -> str:
     """git 명령 실행."""
-    return run(["git", "-c", "core.quotepath=false"] + args, cwd=cwd, check=check)
+    return run(["git", "-c", "core.quotepath=false"] + args, cwd=cwd, check=check, timeout=timeout)
 
 
-def gh(args: List[str], cfg: Dict[str, Any]) -> str:
+def gh(args: List[str], cfg: Dict[str, Any], timeout: Optional[float] = 120) -> str:
     """gh 명령 실행. 사내 GitHub Enterprise 는 설정의 gh_host 를 GH_HOST 로 넘긴다."""
     env = {"GH_HOST": cfg["gh_host"]} if cfg.get("gh_host") else {}
     cmd = list(cfg.get("gh_command") or ["gh"])
-    return run(cmd + args, env=env)
+    return run(cmd + args, env=env, timeout=timeout)
 
 
 # ── 파싱 ────────────────────────────────────────────────────────

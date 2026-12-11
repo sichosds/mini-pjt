@@ -46,6 +46,10 @@ def install(wiki: Path, force: bool = False) -> dict:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
         res["copied"].append(rel)
+    ignore = wiki / ".wiki-kit" / ".gitignore"
+    if not ignore.exists():  # 에이전트 실행 기록은 커밋하지 않는다
+        ignore.write_text("runs/\n__pycache__/\n", encoding="utf-8")
+        res["copied"].append(".wiki-kit/.gitignore")
     cfg = wiki / ".wiki-kit" / "config.json"
     if not cfg.exists():
         shutil.copyfile(HERE / "tools" / "config.example.json", cfg)
