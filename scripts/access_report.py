@@ -7,6 +7,7 @@
       python scripts/access_report.py --from 2026-12-01 --to 2026-12-11 --open
       python scripts/access_report.py --days 30 --by-user       사용자별 표 추가(메일·IP 가림)
       python scripts/access_report.py --by-user --raw-identity  가리지 않은 원문(취급 주의)
+      --reviews 500                                             리뷰 목록 건수(기본 300, 각 줄에 보관 .md 열기 링크)
       --out 경로.html                                           저장 위치(기본 LOG_DIR/reports/, frontend/ 안은 거부)
 """
 from __future__ import annotations
@@ -42,6 +43,7 @@ def main() -> int:
     ap.add_argument("--out", type=Path, help="저장할 .html 경로")
     ap.add_argument("--by-user", action="store_true", help="사용자별 표를 넣는다(메일·이름·IP 는 가린 값)")
     ap.add_argument("--raw-identity", action="store_true", help="--by-user 표에 가리지 않은 원문을 쓴다(취급 주의)")
+    ap.add_argument("--reviews", type=int, default=300, help="리뷰 목록에 보일 최근 건수(기본 300)")
     ap.add_argument("--open", action="store_true", help="만든 뒤 브라우저로 연다")
     args = ap.parse_args()
     if args.raw_identity and not args.by_user:
@@ -53,7 +55,8 @@ def main() -> int:
     from src.ops.access_report import build_report
 
     try:
-        path, st, data = build_report(start, end, args.out, by_user=args.by_user, raw_identity=args.raw_identity)
+        path, st, data = build_report(start, end, args.out, by_user=args.by_user, raw_identity=args.raw_identity,
+                                     max_reviews=max(1, args.reviews))
     except ValueError as e:
         print(f"실패: {e}")
         return 1

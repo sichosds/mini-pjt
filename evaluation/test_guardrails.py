@@ -1969,6 +1969,35 @@ class AccessReportTests(unittest.TestCase):
             _, st, _ = build_report(date(2026, 12, 1), date(2026, 12, 3), Path(tmp) / "r.html", by_user=True, raw_identity=True, settings=s)
             self.assertIn("kimdev@corp.local", (Path(tmp) / "r.html").read_text(encoding="utf-8"))
 
+    def test_review_list_links_to_archive_files(self) -> None:
+        from datetime import date
+        from unittest import mock
+        import re
+        from urllib.parse import unquote
+
+        from src.ops.access_log import Identity, archive_review, log_event
+        from src.ops.access_report import build_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            s = _log_settings(tmp)
+            flags = mock.patch("src.ops.access_log.live_env", side_effect=lambda n, d="": "true" if n in ("ACCESS_LOG_ENABLED", "REVIEW_ARCHIVE") else d)
+            with flags:
+                for rid in ("rid-1", "rid/2", "rid-3"):  # rid/2: 파일 이름에서는 rid_2
+                    log_event("query", Identity("10.0.0.7", "", "kimdev@corp.local"), s, request_id=rid, outcome="done", files=1, elapsed_sec=5.0)
+                    if rid != "rid-3":  # 보관이 꺼져 있던 리뷰
+                        archive_review(rid, "repo_url: x\nhead_sha: y\n\ndiff", "## 결론\n**승인**", [], Identity("10.0.0.7", "", "kimdev@corp.local"), settings=s)
+                log_event("followup", Identity("10.0.0.7"), s, request_id="rid-1", reason="ok", status=200)
+            today = date.today()
+            path, st, _ = build_report(today, today, settings=s)
+            html = path.read_text(encoding="utf-8")
+            hrefs = re.findall(r'class="link" href="([^"]+)"', html)
+            self.assertEqual(len(hrefs), 2)
+            for h in hrefs:
+                self.assertFalse(h.startswith(("http", "/")))  # 리포트 기준 상대 경로
+                self.assertTrue((path.parent / unquote(h)).resolve().is_file())
+            self.assertEqual({rv["rid"]: rv["followups"] for rv in st["reviews"]}, {"rid-1": 1, "rid/2": 0, "rid-3": 0})
+            self.assertNotIn("kimdev", html)  # 링크는 파일 경로일 뿐 보관 내용(메일 등)을 리포트에 옮기지 않는다
+
     def test_refuses_public_folder_and_bad_range(self) -> None:
         from datetime import date
 
