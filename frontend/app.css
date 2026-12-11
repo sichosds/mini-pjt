@@ -622,6 +622,10 @@ body.sheet-open .toast-box { bottom: auto; top: 20px; }
 /* 키보드·링크로 이동해 스크롤될 때 위의 고정 상단 바와 아래의 떠 있는 버튼에 가려지지 않게 여백을 둔다
  * (위: 상단 바 높이 62px / 아래: 버튼 56px + 바닥 여백 20px + 숨 쉴 틈) */
 html { scroll-padding-top: 84px; scroll-padding-bottom: 104px; }
+/* 넓은 화면에서 채팅이 오른쪽에 고정되어 열려 있으면 입력창이 화면 맨 아래 104px 안에 놓인다.
+ * 그러면 브라우저가 글자를 칠 때마다 입력 위치를 그 안쪽 여백 밖으로 옮기려고 페이지를 계속 내려 버린다(고정된 패널은 같이 움직이지 않는다).
+ * 이때만 아래 여백을 없앤다 */
+@media (min-width: 860px) { html:has(.result-layout.has-chat) { scroll-padding-bottom: 0; } }
 /* 좁은 화면: 상단 바가 두 줄(로고 + 단계 표시, 약 100px)이라 화면의 12% 를 계속 차지한다. 고정하지 않고 본문과 함께 스크롤되게 하면
  * 읽는 동안 그 자리를 쓸 수 있다(단계 표시는 화면 맨 위에서만 필요하다). 고정 바가 없으니 위쪽 스크롤 여백도 작게 둔다 */
 @media (max-width: 640px) { .app-bar { position: static; } html { scroll-padding-top: 16px; } }
