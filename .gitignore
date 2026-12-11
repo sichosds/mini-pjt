@@ -46,3 +46,6 @@ demo/work/
 # 로그
 logs/
 review_archive/
+
+# 시나리오 생성기 산출물(사람이 검토한 뒤 scenarios/ 로 옮긴다)
+evaluation/scenarios/generated/

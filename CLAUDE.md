@@ -32,7 +32,8 @@ frontend/           브라우저 화면 (index·diff·result 3페이지, 정적 
 data/               사용한 문서와 데이터 (더미면 "교육용 더미 데이터입니다" 명시. leave-approval-api.bundle: 토큰 없이 재현하는 대상 레포 사본)
 demo/               시연용 폴더 생성기 (make_demo_repo.py → demo/work, work 는 커밋하지 않는다)
 evaluation/         test_queries.csv, run_eval.py, round1_report.md, round2_report.md,
-                    test_guardrails.py(가드레일 단위 테스트), scenarios/(diff·정답지·scenarios.json), results/(보고서가 인용하는 결과 JSON)
+                    test_guardrails.py(가드레일 단위 테스트), scenarios/(diff·정답지·scenarios.json), results/(보고서가 인용하는 결과 JSON),
+                    make_scenario.py(실제 커밋에서 호출부 누락 시나리오 초안 생성 → scenarios/generated/, 커밋하지 않는다)
 SERVICE.md  README.md  requirements.txt  .env.example
 ```
 

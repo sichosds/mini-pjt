@@ -5,7 +5,10 @@ Bedrock·GitHub 없이 돈다: 작업공간은 `data/leave-approval-api.bundle` 
 """
 from __future__ import annotations
 
+import contextlib
+import csv
 import dataclasses
+import hashlib
 import io
 import logging
 import sys
@@ -22,6 +25,7 @@ sys.path.insert(0, str(ROOT))
 import atexit  # noqa: E402
 import os  # noqa: E402
 import shutil  # noqa: E402
+import subprocess  # noqa: E402
 
 _TEST_TMP = tempfile.mkdtemp(prefix="review-test-")
 atexit.register(shutil.rmtree, _TEST_TMP, ignore_errors=True)
@@ -2203,6 +2207,242 @@ class RuleUsageTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check_csv_output(bad)
             self.assertEqual(check_csv_output(Path(tmp) / "u.csv").name, "u.csv")
+
+
+class ScenarioGeneratorTests(unittest.TestCase):
+    """시나리오 생성기: 정의 변경은 남기고 호출부 수정 일부만 빼며, 만든 diff 는 base 에 그대로 적용된다."""
+
+    BASE_FILES = {
+        "pkg/__init__.py": "",
+        "pkg/core.py": (
+            '"""핵심 계산."""\n'
+            "\n"
+            "\n"
+            "def compute(a, b):\n"
+            '    """두 값을 더한다."""\n'
+            "    return a + b\n"
+            "\n"
+            "\n"
+            "def helper(x):\n"
+            '    """값을 두 배로 만든다."""\n'
+            "    doubled = x * 2\n"
+            "    return doubled\n"
+        ),
+        "pkg/one.py": (
+            "from pkg.core import compute\n"
+            "\n"
+            "\n"
+            "def first():\n"
+            "    return compute(1, 2)\n"
+        ),
+        "pkg/two.py": (
+            "from pkg.core import compute, helper\n"
+            "\n"
+            "\n"
+            "def second():\n"
+            "    total = compute(\n"
+            "        3,\n"
+            "        4,\n"
+            "    )\n"
+            "    return helper(total)\n"
+        ),
+        "tests/__init__.py": "",
+        "tests/test_core.py": (
+            "import unittest\n"
+            "\n"
+            "from pkg import core\n"
+            "\n"
+            "\n"
+            "class CoreTest(unittest.TestCase):\n"
+            "    def test_compute(self):\n"
+            "        self.assertEqual(core.compute(1, 1), 2)\n"
+        ),
+    }
+    HEAD_FILES = {
+        "pkg/core.py": (
+            '"""핵심 계산."""\n'
+            "\n"
+            "\n"
+            "def compute(a, b, scale):\n"
+            '    """두 값을 더해 배율을 곱한다."""\n'
+            "    return (a + b) * scale\n"
+            "\n"
+            "\n"
+            "def assist(x):\n"
+            '    """값을 두 배로 만든다."""\n'
+            "    doubled = x * 2\n"
+            "    return doubled\n"
+        ),
+        "pkg/one.py": (
+            "from pkg.core import compute\n"
+            "\n"
+            "\n"
+            "def first():\n"
+            "    return compute(1, 2, 1)\n"
+        ),
+        "pkg/two.py": (
+            "from pkg.core import assist, compute\n"
+            "\n"
+            "\n"
+            "def second():\n"
+            "    total = compute(\n"
+            "        3,\n"
+            "        4,\n"
+            "        1,\n"
+            "    )\n"
+            "    return assist(total)\n"
+        ),
+        "tests/test_core.py": (
+            "import unittest\n"
+            "\n"
+            "from pkg import core\n"
+            "\n"
+            "\n"
+            "class CoreTest(unittest.TestCase):\n"
+            "    def test_compute(self):\n"
+            "        self.assertEqual(core.compute(1, 1, 1), 2)\n"
+        ),
+    }
+
+    @staticmethod
+    def _git(repo: Path, *args: str) -> str:
+        proc = subprocess.run(
+            ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "core.autocrlf=false",
+             "-c", "commit.gpgsign=false", *args],
+            cwd=str(repo), capture_output=True, check=True,
+        )
+        return proc.stdout.decode("utf-8").strip()
+
+    @classmethod
+    def _write(cls, repo: Path, files: dict[str, str]) -> None:
+        for rel, text in files.items():
+            p = repo / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(text.encode("utf-8"))
+
+    @classmethod
+    def _commit(cls, repo: Path, message: str) -> str:
+        cls._git(repo, "add", "-A")
+        cls._git(repo, "commit", "-q", "-m", message)
+        return cls._git(repo, "rev-parse", "HEAD")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from evaluation import make_scenario as ms
+
+        cls.ms = ms
+        cls._tmp = tempfile.TemporaryDirectory(prefix="make-scenario-test-")
+        cls.tmp = Path(cls._tmp.name)
+        cls.repo = cls.tmp / "repo"
+        cls.repo.mkdir()
+        cls._git(cls.repo, "init", "-q")
+        cls._write(cls.repo, cls.BASE_FILES)
+        cls.base = cls._commit(cls.repo, "base")
+        cls._write(cls.repo, cls.HEAD_FILES)
+        cls.head = cls._commit(cls.repo, "change compute and rename helper")
+        # 정의만 바꾸고 다른 파일의 호출부는 고치지 않은 커밋(뺄 호출부가 없다)
+        cls._write(cls.repo, {"pkg/core.py": cls.HEAD_FILES["pkg/core.py"].replace("def assist(x):", "def assist(x, y):")})
+        cls.def_only = cls._commit(cls.repo, "definition only")
+        cls.sc = ms.generate(cls.repo, commit=cls.head, scenario_id="S99", repo_url="https://example.invalid/r", rule_ids=[])
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    def test_detects_param_change_and_rename(self) -> None:
+        kinds = {(c.old_name, c.new_name, c.kind) for c in self.sc.changes}
+        self.assertIn(("compute", "compute", "params"), kinds)
+        self.assertIn(("helper", "assist", "rename"), kinds)
+
+    def test_drops_all_but_one_call_site_file(self) -> None:
+        self.assertEqual([s.path for s in self.sc.dropped], ["pkg/two.py", "tests/test_core.py"])
+        self.assertEqual([s.path for s in self.sc.kept], ["pkg/one.py"])
+        self.assertNotIn("+++ b/pkg/two.py", self.sc.diff_text)
+        self.assertNotIn("+++ b/tests/test_core.py", self.sc.diff_text)
+        self.assertIn("+    return compute(1, 2, 1)", self.sc.diff_text)  # 남긴 호출부 수정
+
+    def test_definition_change_kept_and_head_is_base(self) -> None:
+        self.assertIn("+def compute(a, b, scale):", self.sc.diff_text)
+        self.assertIn("+def assist(x):", self.sc.diff_text)
+        self.assertIn("-def helper(x):", self.sc.diff_text)
+        self.assertEqual(self.sc.entry()["head_sha"], self.base)
+        self.assertNotIn("index ", self.sc.diff_text)  # 프론트 표기: index 줄 없음
+
+    def test_diff_applies_cleanly_to_base(self) -> None:
+        from src.code_source.diffs import apply_diff, parse_diff
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self._write(root, self.BASE_FILES)
+            files, warns = parse_diff(self.sc.diff_text)
+            res = apply_diff(root, files)
+            self.assertEqual(warns, [])
+            self.assertEqual(res.warnings, [])
+            self.assertTrue(all(f.ok for f in res.files))
+            self.assertEqual((root / "pkg/core.py").read_text(encoding="utf-8"), self.HEAD_FILES["pkg/core.py"])
+            self.assertEqual((root / "pkg/one.py").read_text(encoding="utf-8"), self.HEAD_FILES["pkg/one.py"])
+            self.assertEqual((root / "pkg/two.py").read_text(encoding="utf-8"), self.BASE_FILES["pkg/two.py"])
+
+    def test_answer_draft_lists_base_path_lines(self) -> None:
+        md = self.sc.answer_key_md()
+        self.assertTrue(md.startswith("## S99 · positive · "))
+        # 여러 줄 호출은 이름이 나오는 줄(5)로, import(1)·helper 호출(9)·테스트 호출(8)도 base 줄 번호로 적는다
+        for loc in ("pkg/two.py:1", "pkg/two.py:5", "pkg/two.py:9", "tests/test_core.py:8"):
+            self.assertIn(f"`{loc}`", md)
+        self.assertNotIn("pkg/one.py:5`", md.split("| # |")[0].split("누락된 호출부")[1])
+        self.assertIn("| 상 |", md)
+        locs = [loc for i in self.sc.issues for loc in i["locations"]]
+        self.assertEqual(locs, ["pkg/two.py:1", "pkg/two.py:5", "pkg/two.py:9", "tests/test_core.py:8"])
+
+    def test_outputs_and_csv_row_with_bom(self) -> None:
+        scn = self.ms.SCN_DIR
+        protected = [scn / "scenarios.json", scn / "answer_key.md", self.ms.EVAL_DIR / "test_queries.csv"]
+        before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in protected if p.exists()}
+        out = self.tmp / "out" / "S99"
+        paths = self.ms.write_outputs(self.sc, out)
+        after = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in protected if p.exists()}
+        self.assertEqual(before, after)  # 기존 시나리오 파일은 그대로
+        self.assertTrue(all(p.parent == out for p in paths))
+        raw = (out / "test_queries_row.csv").read_bytes()
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
+        rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"))))
+        self.assertEqual(rows[0], self.ms.CSV_HEADER)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(rows[1]), 7)
+        self.assertEqual(rows[1][:3], ["S99", "positive", "@scenarios/S99.diff"])
+        self.assertNotIn(",", "".join(rows[1]))  # 필드 안에 쉼표 금지
+        self.assertIn("통과 기준 2건 중 2건", rows[1][6])
+        self.assertEqual((out / "S99.diff").read_bytes().decode("utf-8"), self.sc.diff_text)
+        import json
+
+        entry = json.loads((out / "scenario.json").read_text(encoding="utf-8"))
+        self.assertEqual(entry["head_sha"], self.base)
+        self.assertEqual(entry["repo_url"], "https://example.invalid/r")
+        self.assertEqual(entry["diff_file"], "S99.diff")
+
+    def test_no_droppable_call_site_is_refused(self) -> None:
+        with self.assertRaises(self.ms.ScenarioError) as cm:
+            self.ms.generate(self.repo, commit=self.def_only, scenario_id="S98", repo_url="", rule_ids=[])
+        self.assertIn("뺄 호출부가 없어 시나리오를 만들지 않습니다", str(cm.exception))
+        err = io.StringIO()
+        out_dir = self.tmp / "refused"
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = self.ms.main(["--repo", str(self.repo), "--commit", self.def_only, "--out", str(out_dir)])
+        self.assertEqual(code, 2)
+        self.assertIn("시나리오를 만들지 않았습니다", err.getvalue())
+        self.assertFalse(out_dir.exists())
+
+    def test_dry_run_writes_nothing_and_drop_bounds(self) -> None:
+        out_dir = self.tmp / "dry"
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = self.ms.main(["--repo", str(self.repo), "--base", self.base, "--head", self.head,
+                                 "--drop", "1", "--out", str(out_dir), "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertFalse(out_dir.exists())
+        self.assertIn("pkg/two.py", buf.getvalue())
+        with self.assertRaises(self.ms.ScenarioError):
+            self.ms.generate(self.repo, commit=self.head, drop=4, repo_url="", rule_ids=[])
 
 
 if __name__ == "__main__":
