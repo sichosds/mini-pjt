@@ -1307,6 +1307,15 @@ class CitationResolveTests(unittest.TestCase):
                 self.assertIn(ref, bad, ref)  # 줄 범위 밖·없는 파일·이름이 모호(__init__.py 2개)·없는 경로
             self.assertEqual(check_text_citations("../leave_service.py:1", root, set()) != [], True)  # 작업공간 밖은 인정하지 않는다
 
+    def test_rule_ids_with_korean_particles_are_checked(self) -> None:
+        from src.guards import check_text_citations
+
+        known = {"CR-PY-005"}
+        text = "CR-PY-005와 CR-XX-998을, (FD-ZZ-997)에서 `CR-YY-996`는"
+        self.assertEqual(check_text_citations(text, Path("__none__"), known), ["CR-XX-998", "FD-ZZ-997", "CR-YY-996"])
+        # 다른 식별자의 일부나 네 자리 번호는 규칙 ID 로 보지 않는다
+        self.assertEqual(check_text_citations("XCR-PY-001 CR-PY-0012 my-CR-PY-002", Path("__none__"), known), [])
+
 
 class _CountingEmbeddings:
     """시험용 가짜 임베딩: 글자로 만든 8차원 벡터를 돌려주고 임베딩한 문서 수를 센다(Bedrock 호출 없음)."""

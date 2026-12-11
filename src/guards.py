@@ -150,7 +150,8 @@ def safe_resolve(root: Path, rel: str) -> Path:
 
 # ── 인용 검증 (정책 3, SERVICE.md §5) ─────────────────────────────
 
-_RULE_ID = re.compile(r"\b(?:CR|FD)-[A-Z]{2,3}-\d{3}\b")
+# `\b` 는 한글도 단어 글자로 봐서 `CR-PY-005와` 처럼 조사가 붙은 ID 를 놓친다. 앞뒤를 영숫자·`-`·`_` 로만 막는다
+_RULE_ID = re.compile(r"(?<![A-Za-z0-9_-])(?:CR|FD)-[A-Z]{2,3}-\d{3}(?![0-9])")
 _CODE_CITE = re.compile(
     r"(?<![\w/.])((?:[\w.\-]+/)*[\w.\-]+\.(?:py|sql|ya?ml|md|json|toml|txt|ini|cfg)):(\d+)(?:\s*[-–~]\s*(\d+))?"
 )
