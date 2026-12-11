@@ -33,6 +33,7 @@ wiki_kit/
   tools/wiki_stale.py        코드가 바뀐 페이지 찾기·stale 표시
   tools/wiki_coverage.py     위키가 다루지 않는 소스 파일·폴더(커버리지)
   tools/wiki_speculation.py  페이지별 추측 건수·나이·status 현황판
+  tools/wikikit_html.py      두 현황판의 HTML 내보내기 공용 부품
   tools/config.example.json  설정 예시(→ <위키>/.wiki-kit/config.json)
   tools/wiki_agent.py        사내 LLM 위키 에이전트(루프·명령줄)
   tools/wiki_agent_tools.py  에이전트 도구(위키·소스 읽기, PR 조회, 페이지 쓰기 + 쓸 때마다 점검)
@@ -84,7 +85,10 @@ python .wiki-kit/wiki_prs.py --since 2026-12-01
 python .wiki-kit/wiki_stale.py           # 확인만, --mark 로 표시
 python .wiki-kit/wiki_coverage.py        # 위키가 안 다루는 소스(폴더별 %, --all 로 전체 목록)
 python .wiki-kit/wiki_speculation.py     # 추측이 오래 남은 페이지부터(--detail, --older-than 30)
+python .wiki-kit/wiki_coverage.py --html --open      # HTML 리포트로 저장하고 브라우저로 연다
+python .wiki-kit/wiki_speculation.py --html --open
 ```
+- `--html [파일]`: 결과를 HTML 파일 하나로 저장한다(기본 `.wiki-kit/reports/coverage.html`·`speculation.html`, `.wiki-kit/.gitignore` 에 들어가 커밋되지 않는다). `--open` 은 저장 후 브라우저로 연다. 외부 자원을 불러오지 않고 위키·소스에서 온 글자는 모두 이스케이프한다. 팀에 공유할 때는 파일을 그대로 전달하면 된다(웹 서버 불필요).
 - `wiki_coverage.py`: 소스 파일(로컬 체크아웃의 `git ls-tree`, 없으면 `gh api` 트리) 중 어느 페이지의 `sources` 에도, `- 근거:` 인용에도 없는 파일을 폴더별로 보여 준다. 테스트·문서·점 파일·lock·`__init__.py` 는 기본 제외(config `coverage_exclude`). `sources` 에 있지만 소스에 없는 파일(이름 변경·삭제 의심)도 알려 준다. 새 페이지를 어디에 쓸지 정할 때 쓴다.
 - `wiki_speculation.py`: 페이지별 `> [!추측]` 건수와 나이(위키 레포 `git blame` 의 그 줄 날짜부터, 커밋 전이면 0일), status 를 오래된 순으로 보여 준다. "추측 검증"(3-2)을 어느 페이지부터 시킬지 정하고, 위키 신뢰도(30·90일 넘은 추측 수)를 추적할 때 쓴다.
 
@@ -153,7 +157,7 @@ python .wiki-kit/wiki_agent.py --dry-run "추측으로 남은 내용을 소스�
 ```powershell
 python -m unittest discover -s wiki_kit/tests
 ```
-git 이 PATH 에 있어야 한다. 임시 위키·소스 git 레포와 가짜 gh 로 돌리며 네트워크를 쓰지 않는다(설치 안전성, 점검 항목, 바뀐 페이지만 검사·커밋 후 `--base`, 규칙 ID 변경 감지, log 형식, stale 판정·표시, PR 목록·영향 페이지·로그 줄 제안, 커버리지(sources·근거 인용·제외 규칙·사라진 sources), 추측 현황(git blame 나이·코드 블록 제외·stale 페이지)).
+git 이 PATH 에 있어야 한다. 임시 위키·소스 git 레포와 가짜 gh 로 돌리며 네트워크를 쓰지 않는다(설치 안전성, 점검 항목, 바뀐 페이지만 검사·커밋 후 `--base`, 규칙 ID 변경 감지, log 형식, stale 판정·표시, PR 목록·영향 페이지·로그 줄 제안, 커버리지(sources·근거 인용·제외 규칙·사라진 sources), 추측 현황(git blame 나이·코드 블록 제외·stale 페이지), HTML 내보내기(이스케이프·외부 자원 없음·기본 경로·커밋 제외)).
 
 ## 한계
 

@@ -99,7 +99,10 @@ git commit -m "wiki-kit 설치"
 ```powershell
 python .wiki-kit/wiki_coverage.py        # 위키가 안 다루는 소스 폴더·파일 → 다음에 쓸 페이지
 python .wiki-kit/wiki_speculation.py     # 페이지별 추측 건수·나이(오래된 순) → "추측 검증" 순서
+python .wiki-kit/wiki_coverage.py --html --open       # 같은 내용을 HTML 리포트로(브라우저로 열림)
+python .wiki-kit/wiki_speculation.py --html --open
 ```
+HTML 은 `.wiki-kit/reports/` 에 저장되고 커밋되지 않습니다. 회의·공유용으로 파일을 그대로 보내면 됩니다. 다른 곳에 저장하려면 `--html D:/share/wiki-coverage.html`.
 문서화하지 않을 소스(생성 코드 등)는 `config.json` 의 `coverage_exclude` 에 더합니다.
 
 ### 1-6. 업데이트

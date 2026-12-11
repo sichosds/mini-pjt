@@ -256,6 +256,15 @@ class CoverageTests(KitTestBase):
         self.assertEqual(r["folders"]["app/"], {"files": 3, "covered": 2})
         self.assertEqual(r["dangling_sources"], {"pages/leave.md": ["app/gone.py"]})
         self.assertIn("app/report.py", wiki_coverage.format_text(r))
+        self.assertEqual(r["covered_by"]["app/leave.py"], ["pages/leave.md"])
+        html = wiki_coverage.to_html(r, "wiki")
+        self.assertIn("report.py", html)
+        self.assertIn("app/gone.py", html)  # 소스에 없는 sources
+        self.assertNotIn("src=", html)  # 외부 자원 없음
+        path = wiki_coverage.H.write_report(self.wiki, "coverage", html)
+        self.assertEqual(path, self.wiki / ".wiki-kit" / "reports" / "coverage.html")
+        self.assertIn("reports/", (self.wiki / ".wiki-kit" / ".gitignore").read_text(encoding="utf-8"))
+        self.assertNotIn(".wiki-kit/reports", sh(self.wiki, "status", "--porcelain", "--untracked-files=all"))  # 커밋 대상이 아니다
 
 
 class SpeculationBoardTests(KitTestBase):
@@ -302,6 +311,13 @@ class SpeculationBoardTests(KitTestBase):
         text = wiki_speculation.format_text(r, detail=True, older_than=30)
         self.assertIn("pages/old.md:11 [휴가 승인] 101일", text)
         self.assertNotIn("아직 커밋하지 않은", text)
+        approval.write_text(approval.read_text(encoding="utf-8") + "> [!추측] <script>alert(1)</script> 는 글자로\n", encoding="utf-8")
+        html = wiki_speculation.to_html(wiki_speculation.board(self.wiki, today=date(2026, 12, 11)), "wiki")
+        self.assertNotIn("<script>", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertIn("pages/old.md:11", html)
+        self.assertIn('badge--red">101일', html)  # 90일 넘은 추측은 빨간 배지
+        self.assertIn("default-src 'none'", html)
 
 
 if __name__ == "__main__":

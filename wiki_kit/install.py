@@ -47,8 +47,13 @@ def install(wiki: Path, force: bool = False) -> dict:
         shutil.copyfile(src, dst)
         res["copied"].append(rel)
     ignore = wiki / ".wiki-kit" / ".gitignore"
-    if not ignore.exists():  # 에이전트 실행 기록은 커밋하지 않는다
-        ignore.write_text("runs/\n__pycache__/\n", encoding="utf-8")
+    # 에이전트 실행 기록·HTML 현황 리포트는 커밋하지 않는다(예전 설치에는 빠진 줄만 더한다)
+    have = ignore.read_text(encoding="utf-8").splitlines() if ignore.exists() else []
+    missing = [x for x in ("runs/", "reports/", "__pycache__/") if x not in have]
+    if missing:
+        prefix = "" if not have or ignore.read_text(encoding="utf-8").endswith("\n") else "\n"
+        with ignore.open("a", encoding="utf-8") as f:
+            f.write(prefix + "\n".join(missing) + "\n")
         res["copied"].append(".wiki-kit/.gitignore")
     cfg = wiki / ".wiki-kit" / "config.json"
     if not cfg.exists():
