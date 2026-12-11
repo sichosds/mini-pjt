@@ -1992,11 +1992,36 @@ class AccessReportTests(unittest.TestCase):
             html = path.read_text(encoding="utf-8")
             hrefs = re.findall(r'class="link" href="([^"]+)"', html)
             self.assertEqual(len(hrefs), 2)
+            archive = Path(s.review_archive_dir)
+            before = {x.name: x.read_bytes() for x in archive.glob("*.md")}
             for h in hrefs:
                 self.assertFalse(h.startswith(("http", "/")))  # 리포트 기준 상대 경로
-                self.assertTrue((path.parent / unquote(h)).resolve().is_file())
+                self.assertTrue(h.startswith("archive/") and h.endswith(".html"))  # 렌더링한 보기 페이지
+                page = (path.parent / unquote(h)).resolve()
+                view = page.read_text(encoding="utf-8")
+                self.assertIn("<h1>리뷰 기록 <code>", view)
+                self.assertIn("<strong>승인</strong>", view)
+                raw = re.search(r'href="([^"]+\.md)"', view).group(1)  # 원본 .md 링크
+                self.assertTrue((page.parent / unquote(raw)).resolve().is_file())
+            self.assertEqual(before, {x.name: x.read_bytes() for x in archive.glob("*.md")})  # 보관 원본은 그대로
             self.assertEqual({rv["rid"]: rv["followups"] for rv in st["reviews"]}, {"rid-1": 1, "rid/2": 0, "rid-3": 0})
             self.assertNotIn("kimdev", html)  # 링크는 파일 경로일 뿐 보관 내용(메일 등)을 리포트에 옮기지 않는다
+
+    def test_markdown_view_escapes_and_renders(self) -> None:
+        from src.ops.md_view import render_markdown
+
+        md = "\n".join([
+            "# 제목 `id`", "", "- 한 줄 **굵게**", "  - 근거: `a.py:1`", "- 둘", "", "> 질문 <img src=x onerror=alert(1)>", "",
+            "```diff", "-old", "+new <script>alert(1)</script>", "```", "",
+            "| 파일 | 줄 |", "|---|---|", "| `b.py` | 3 |", "", '<a href="javascript:x">링크</a> [x](http://evil)', ""])
+        html = render_markdown(md)
+        self.assertIn("<h1>제목 <code>id</code></h1>", html)
+        self.assertIn("<ul><li>한 줄 <strong>굵게</strong><ul><li>근거: <code>a.py:1</code></li></ul></li><li>둘</li></ul>", html.replace("\n", ""))
+        self.assertIn('<span class="ln del">-old</span>', html)
+        self.assertIn('<span class="ln add">+new &lt;script&gt;', html)
+        self.assertIn("<td><code>b.py</code></td>", html)
+        for bad in ("<script", "<img", "<a ", 'href="', "onerror=alert(1)>"):
+            self.assertNotIn(bad, html)  # 요청자·모델이 쓴 태그·링크는 글자로만 보인다
 
     def test_refuses_public_folder_and_bad_range(self) -> None:
         from datetime import date

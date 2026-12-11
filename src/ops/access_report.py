@@ -7,7 +7,8 @@
   (원문은 `raw_identity=True`). 메일·이름은 요청자가 보낸 자기 신고 값이라 인증된 신원이 아니다.
 - 로그의 문자열(브랜치·레포 주소·이름 등)은 요청자가 보낸 값이므로 HTML 에 넣기 전에 모두 이스케이프한다.
 - HTML 은 외부 자원(CDN·스크립트·폰트)을 불러오지 않는다. 차트는 SVG·CSS 로 그린다. 모양은 서비스 프론트와 맞춘다.
-- 리뷰 목록의 '열기' 링크는 같은 PC 의 리뷰 보관 파일(`REVIEW_ARCHIVE_DIR/*.md`)을 가리킨다(파일 이름만 보고 내용은 복사하지 않는다).
+- 리뷰 목록의 '열기' 링크는 같은 PC 의 리뷰 보관 파일(`REVIEW_ARCHIVE_DIR/*.md`)을 렌더링한 보기 페이지(리포트 옆 `archive/*.html`)로 간다.
+  보관 원본은 읽기만 하고, 보기 페이지는 리포트처럼 관리자 폴더에 남는 사본이다(리포트 본문에는 보관 내용을 넣지 않는다).
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from urllib.parse import quote
 
 from src.core.settings import FRONTEND_DIR, Settings, get_settings
 from src.ops.access_log import _SAFE_ID
+from src.ops.md_view import render_markdown
 
 _FILE = re.compile(r"^access-(\d{4}-\d{2}-\d{2})\.jsonl$")
 GRADES = ("치명적", "개선사항", "사소한 사항")
@@ -334,7 +336,7 @@ def _reviews_table(reviews: list[dict[str, Any]], links: dict[str, str], limit: 
         f = rv["findings"] or {}
         found = " · ".join(f"{g[:2]} {f.get(g, 0)}" for g in GRADES) if f else "-"
         href = links.get(rv["rid"])
-        link = f'<a class="link" href="{_e(href)}" target="_blank" rel="noopener noreferrer">열기</a>' if href else '<span class="muted">-</span>'
+        link = f'<a class="link" href="{_e(href)}" target="_blank" rel="noopener">열기</a>' if href else '<span class="muted">-</span>'
         rows.append(
             f'<tr><td class="muted" style="white-space:nowrap">{_e(rv["ts"])}</td>'
             f'<td>{_e(rv["repo"] or "(없음)")}<br><span class="mono muted">{_e(rv["branch"] or "-")}</span></td>'
@@ -394,7 +396,7 @@ def render_html(st: dict[str, Any], files: list[str], bad: int, generated: str, 
                          + (rows or "<tr><td colspan='6' class='muted'>기록 없음</td></tr>") + "</table></div>",
                          "메일·이름은 폴더의 git 설정에서 요청자가 보낸 자기 신고 값입니다. 인증된 신원이 아닙니다.")
     reviews = _section("리뷰 목록", _reviews_table(st["reviews"], links, max_reviews),
-                       "최근 순입니다. <b>보관</b>의 ‘열기’는 이 PC 의 리뷰 보관 파일(.md)을 엽니다. 보관 파일에는 IP·메일·diff 가 그대로 들어 있습니다. "
+                       "최근 순입니다. <b>보관</b>의 ‘열기’는 이 PC 의 리뷰 보관 파일(.md)을 읽기 좋게 그린 보기 페이지(리포트 옆 archive/ 폴더)를 엽니다. 보관 기록에는 IP·메일·diff 가 그대로 들어 있습니다. "
                        + _e(archive_state), right=f"보관 연결 {sum(1 for rv in st['reviews'] if rv['rid'] in links)}건")
     file_list = ", ".join(_e(f) for f in files) or "없음"
     return f"""<!DOCTYPE html>
@@ -435,11 +437,26 @@ def check_output(out: Path) -> Path:
 
 _ARCHIVE_NAME = re.compile(r"^\d{8}-\d{6}(?:-\d+)?_(.+)\.md$")
 
+_MD_CSS = """
+.md{font-size:15px;line-height:22.5px;color:var(--grey800);overflow-wrap:break-word}
+.md p{margin:8px 0}.md ul{margin:8px 0;padding-left:20px}.md li{margin:6px 0}
+.md h1{font-size:20px;line-height:28px;margin:4px 0 12px;color:var(--grey900)}
+.md h2{font-size:17px;line-height:25.5px;margin:28px 0 8px;padding-top:20px;border-top:1px solid var(--grey100);color:var(--grey800)}
+.md h3,.md h4,.md h5,.md h6{margin:16px 0 4px;font-size:15px;line-height:22.5px;font-weight:700;color:var(--grey900)}
+.md code{padding:1px 6px;border-radius:6px;background:var(--grey100);font-family:var(--mono);font-size:13px;color:var(--grey800)}
+.md pre.code{margin:8px 0;padding:12px 0;border-radius:12px;background:var(--grey100);overflow-x:auto;font-size:12.5px;line-height:19px}
+.md pre.code code{padding:0;background:none;display:block;min-width:max-content}
+.md .ln{display:block;padding:0 14px;white-space:pre}.md .ln.add{background:rgba(3,178,108,.1);color:var(--green-ink)}
+.md .ln.del{background:rgba(240,68,82,.1);color:var(--red-ink)}.md .ln.hunk{color:var(--blue-ink)}.md .ln.meta{color:var(--grey600);font-weight:600}
+.md blockquote{margin:8px 0;padding:8px 14px;border-left:3px solid var(--grey300);background:var(--grey50);border-radius:0 10px 10px 0;color:var(--grey700)}
+.md table{margin:8px 0}.top__actions{display:flex;gap:16px;margin-top:6px}
+"""
 
-def archive_links(archive_dir: Path, report_dir: Path, request_ids: Iterable[str]) -> tuple[dict[str, str], str]:
-    """리뷰 요청 id → 보관 .md 로 가는 링크(리포트 파일 기준 상대 경로, 드라이브가 다르면 file:// 주소)와 상태 안내.
 
-    보관 파일 이름은 `<시각>_<id>.md`(id 의 특수문자는 `_`)이다(src/ops/access_log.archive_review). 파일은 읽지 않고 이름만 본다.
+def find_archives(archive_dir: Path, request_ids: Iterable[str]) -> tuple[dict[str, Path], str]:
+    """리뷰 요청 id → 보관 .md 파일과 상태 안내.
+
+    보관 파일 이름은 `<시각>_<id>.md`(id 의 특수문자는 `_`)이다(src/ops/access_log.archive_review).
     """
     if not archive_dir.is_dir():
         return {}, "보관 폴더가 없습니다(REVIEW_ARCHIVE 가 꺼져 있었으면 연결할 파일이 없습니다)."
@@ -448,22 +465,42 @@ def archive_links(archive_dir: Path, report_dir: Path, request_ids: Iterable[str
         m = _ARCHIVE_NAME.match(p.name)
         if m:
             by_safe.setdefault(m.group(1), p)
-    links: dict[str, str] = {}
-    for rid in request_ids:
-        p = by_safe.get(_SAFE_ID.sub("_", rid)) if rid else None
-        if p is None:
-            continue
-        try:
-            rel = os.path.relpath(p.resolve(), report_dir.resolve())
-            links[rid] = quote(Path(rel).as_posix(), safe="/.-_~")
-        except ValueError:  # 다른 드라이브
-            links[rid] = p.resolve().as_uri()
-    return links, ""
+    found = {rid: by_safe[_SAFE_ID.sub("_", rid)] for rid in request_ids if rid and _SAFE_ID.sub("_", rid) in by_safe}
+    return found, ""
+
+
+def _href(target: Path, from_dir: Path) -> str:
+    """from_dir 에 있는 HTML 에서 target 으로 가는 링크(상대 경로, 드라이브가 다르면 file:// 주소)."""
+    try:
+        return quote(Path(os.path.relpath(target.resolve(), from_dir.resolve())).as_posix(), safe="/.-_~")
+    except ValueError:
+        return target.resolve().as_uri()
+
+
+def viewer_page(markdown: str, title: str, back_href: str, raw_href: str, generated: str) -> str:
+    """보관 .md 한 건을 렌더링한 보기 페이지. 리포트와 같은 모양이고 외부 자원·스크립트가 없다."""
+    return f"""<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
+<meta name="robots" content="noindex"><title>{_e(title)}</title><style>{_CSS}{_MD_CSS}</style></head>
+<body>
+<header class="app-bar"><div class="app-bar__in"><span class="brand">{_MARK}코드 리뷰·변경 영향평가</span>{_badge('관리자 · 리뷰 보관', 'blue')}</div></header>
+<main class="container">
+<div class="top"><h1 class="top__title">리뷰 보관 기록</h1><p class="top__sub">{_e(title)} · 리포트를 만든 {_e(generated)} 시점의 사본</p>
+<div class="top__actions"><a class="link" href="{_e(back_href)}">← 접속 리포트</a><a class="link" href="{_e(raw_href)}">원본 .md</a></div></div>
+<section class="card" style="padding:0"><div class="notice">{_badge('관리자용', 'red')}<p>접속 IP·메일·diff 가 그대로 들어 있습니다. 공유에 주의하세요.</p></div></section>
+<section class="card"><div class="md" style="padding:24px var(--gutter) 8px">{render_markdown(markdown)}</div></section>
+</main></body></html>
+"""
 
 
 def build_report(start: date, end: date, out: Path | None = None, by_user: bool = False, raw_identity: bool = False,
                  settings: Settings | None = None, max_reviews: int = 300) -> tuple[Path, dict[str, Any], LogData]:
-    """로그를 읽어 리포트 HTML 을 쓰고 (경로, 집계, 읽은 로그) 를 돌려준다."""
+    """로그를 읽어 리포트 HTML 을 쓰고 (경로, 집계, 읽은 로그) 를 돌려준다.
+
+    리뷰 목록에 보이는 리뷰 중 보관 파일이 있는 것은 리포트 옆 `archive/` 에 렌더링한 보기 페이지를 만들어 링크한다
+    (보관 원본은 읽기만 한다. 보기 페이지는 리포트를 만들 때마다 새로 쓴다).
+    """
     if end < start:
         raise ValueError("끝 날짜가 시작 날짜보다 앞입니다")
     s = settings or get_settings()
@@ -471,8 +508,20 @@ def build_report(start: date, end: date, out: Path | None = None, by_user: bool 
     target = check_output(out or log_dir / "reports" / f"access-{start.isoformat()}_{end.isoformat()}.html")
     data = read_logs(log_dir, start, end)
     st = aggregate(data.rows, start, end, by_user=by_user, raw_identity=raw_identity)
-    links, state = archive_links(Path(s.review_archive_dir), target.parent, [rv["rid"] for rv in st["reviews"][:max_reviews]])
-    html = render_html(st, data.files, data.bad, datetime.now().strftime("%Y-%m-%d %H:%M"), links, state, max_reviews)
+    generated = datetime.now().strftime("%Y-%m-%d %H:%M")
+    archives, state = find_archives(Path(s.review_archive_dir), [rv["rid"] for rv in st["reviews"][:max_reviews]])
+    view_dir = target.parent / "archive"
+    links: dict[str, str] = {}
+    for rid, src in archives.items():
+        try:
+            text = src.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        page = view_dir / f"{src.stem}.html"
+        view_dir.mkdir(parents=True, exist_ok=True)
+        page.write_text(viewer_page(text, src.name, _href(target, view_dir), _href(src, view_dir), generated), encoding="utf-8")
+        links[rid] = _href(page, target.parent)
+    html = render_html(st, data.files, data.bad, generated, links, state, max_reviews)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(html, encoding="utf-8")
     return target, st, data
