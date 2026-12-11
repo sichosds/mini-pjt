@@ -150,7 +150,7 @@ def load_settings() -> Settings:
         embed_model_id=env("EMBED_MODEL") or env("BEDROCK_EMBED_MODEL_ID") or "amazon.titan-embed-text-v2:0",
         region=env("LLM_REGION") or env("AWS_DEFAULT_REGION") or "us-east-1",
         github_read_token=(env("GIT_TOKEN") or env("GITHUB_READ_TOKEN") or "").strip(),
-        repo_local_path=(env("REPO_LOCAL_PATH") or "").strip(),
+        repo_local_path=resolve_path(env("REPO_LOCAL_PATH") or "", Path("")) if (env("REPO_LOCAL_PATH") or "").strip() else "",
         review_timeout_sec=_int("REVIEW_TIMEOUT_SEC", 3600),
         batch_max_files=_int("BATCH_MAX_FILES", 6),
         batch_max_chars=_int("BATCH_MAX_CHARS", 20000),

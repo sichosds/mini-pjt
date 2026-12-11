@@ -62,11 +62,13 @@ SERVICE.md  README.md  requirements.txt  .env.example
 - 통과한 문항은 지우지 않는다(회귀 방지). 점수가 올라도 평가셋 밖 질문을 몇 개 직접 던져 과적합을 확인한다.
 - 라운드별 결과는 `evaluation/round1_report.md`(Day 9), `round2_report.md`(Day 10, 개선폭 명시)에 저장한다.
 - LLM 은 확률적이다. 같은 문항을 여러 번 돌려 경향을 본다.
+- 시나리오는 대상 레포의 HEAD SHA 에 묶인다. 대상 레포를 다시 push 해 SHA 가 바뀌면 `evaluation/scenarios/scenarios.json` 의 `head_sha` 와 `data/leave-approval-api.bundle` 을 함께 갱신한다.
 
 ## 작업 방식
 - 코드 작성 전에 Plan 으로 계획(파일별 내용)을 먼저 보여주고 승인받는다.
 - 요청에는 항상 @파일을 지목한다. 요청 형식: [참조] [요청] [조건] [확인](만든 뒤 직접 실행해 결과를 보여줄 것).
 - 한 바퀴(기능 1개)마다 변경을 확인하고 git 으로 커밋한다.
+- 제출 형태는 PDF 규약을 따른다: `mini-pjt_{이름}/` 구조, public repo push + Google Form(훈련 레포의 `miniprj/` 규약은 따르지 않는다).
 
 ## 하지 말 것
 - 요청하지 않은 파일을 새로 만들지 않는다.
@@ -74,24 +76,3 @@ SERVICE.md  README.md  requirements.txt  .env.example
 - 평가셋 문항에만 맞춘 하드코딩을 하지 않는다(질문 문자열 매칭으로 답을 내는 행위 금지).
 - 승인 없이 외부 사이트에 접속하거나 패키지를 임의로 추가 설치하지 않는다. 의존성은 `requirements.txt` 에 반영한다.
 - `Docs/` 의 PDF 는 커밋하지 않는다(.gitignore).
-
-## 미결정 (Day 8 오전에 확정 후 이 섹션을 지운다)
-- (확정) 도메인: 코드 리뷰·변경 영향평가 Agent. 도구 3개(retrieve_docs, read_file, grep_code). 상세는 @SERVICE.md
-- 적용할 패턴 6개 이상 (필수: LCEL 구조화 출력, RAG, Trace, 평가) — 미정
-- 조사 필요: isomorphic-git 대형 레포 성능·`.gitignore`·바이너리, 프론트 기술 스택(Chrome/Edge 한정), 60분 동기 응답의 연결 유지 방안
-- (결정 2026-12-09) 비공개 레포 인증은 서버 공용 읽기 전용 토큰(`.env`). 대상은 가상 제품 "사내 신청·결재 API" 레포(비공개, 사용자가 GitHub 에 생성). 30개 초과 diff 도 처리(상한은 응답 60분). 상세는 @SERVICE.md
-- (결정 2026-12-09, SERVICE.md 검토) 코드 소스는 비공개 GitHub(토큰)와 로컬 경로 두 가지이며 제출물에 더미 제품 레포 사본을 넣어 토큰 없이 재현한다. 가드레일 정책 4·6·7 은 `evaluation/test_guardrails.py` 단위 테스트로 검증한다. PII 마스킹은 범위 밖. 개선 목표 +10%p·RAGAS faithfulness 0.8·context_recall 0.7(제안값, 1차 후 조정).
-- (작성 완료 2026-12-09) 대상 레포 `leave-approval-api`(로컬 `C:\Users\SDS\Desktop\leave-approval-api`, 커밋 6개, `unittest` 51개 통과, HEAD `c42ac30`, 2026-12-09 비공개 GitHub `sichosds/leave-approval-api` 에 push 완료·원격 HEAD 일치 확인), RAG 더미 문서 `data/`(규칙 ID 42개), 평가 시나리오 `evaluation/scenarios/`(diff 18개 + `answer_key.md` + `scenarios.json`, 심어 둔 문제 22건). 시나리오는 HEAD SHA 에 묶인다. push 후 SHA 가 다르면 `scenarios.json` 의 `head_sha` 를 고친다(이번 push 는 SHA 가 같아 수정 없음, `repo_url` 채움). 서버용 읽기 전용 토큰(fine-grained, `.env` 의 `GITHUB_READ_TOKEN`, 레포 1개·Contents Read-only)은 2026-12-09 시험으로 확인: 토큰만으로 main HEAD 조회·SHA fetch(54개 파일) 성공, push 거부, 접근 가능 레포 1개. 만료 2027-01-08(약 30일) — README "남은 한계"에 갱신 필요를 적는다. 로컬 `gh` CLI 2.106.1 은 winget 으로 설치, `sichosds` 로그인됨(PATH 갱신 전에는 전체 경로 `C:\Program Files\GitHub CLI\gh.exe`).
-- (시험 확인 2026-12-09) diff 적용: 프론트가 만드는 표기에는 `new file mode`·`deleted file mode` 줄이 없어 `git apply` 가 새 파일을 만들지 못한다(`dev/null: No such file`, 재현). 줄을 추가하면 통과하고, GNU `patch -p1` 은 지금 표기로도 적용된다. 구현 시 프론트가 mode 줄을 넣거나 서버가 `patch`·자체 적용기를 쓴다. 바이너리 변경은 diff 에 내용이 없어 서버 작업공간에 반영되지 않는다.
-- (결정, 시험 확인 2026-12-09) HTTPS 는 쓰지 않는다. 폴더 읽기는 "폴더 소스" 한 겹 뒤에 두 구현을 둔다: 보안 컨텍스트(localhost)면 `showDirectoryPicker({mode:"read"})`, 사내 http 면 폴더 끌어다 놓기(`webkitGetAsEntry`, 기본)와 `<input type="file" webkitdirectory>`(예비). 두 방식 모두 http 에서 `.git`(HEAD·config·objects·pack 포함 93개)과 숨김 파일이 읽히고 같은 head_sha·remote 가 나온다(sds-ax-training). 끌어다 놓기는 `.venv`·`__pycache__` 등을 건너뛰어 171개만 읽었고(폴더 선택은 23,447개 전부 목록화, 건너뛰기 불가), 총 122ms 였다. 건너뛰기 목록은 지금은 폴더 이름 고정이다 — 구현 시 `.gitignore` 기준으로 바꾼다(추적되는 파일을 놓치지 않기 위해). 폴더에서 `.git/HEAD`·`.git/config` 로 `head_sha`·`repo_url` 을 얻는다.
-- README "남은 한계"에 적을 것: http 평문 전송(소스 diff 가 사내망에서 암호화 없이 오감, 내부망 한정 전제). 브라우저 그룹정책 예외 / 리버스 프록시 HTTPS 는 필요해질 때의 대안.
-- (시험 확인 2026-12-09) 브라우저 diff 생성: 사내 http 에서 isomorphic-git 1.45.6 을 File 객체 기반 **읽기 전용 fs 어댑터**(`promises.readFile/readdir/stat/lstat` 구현, 쓰기류는 no-op, 경로 `.`·`/` 정규화 필수) 위에서 돌려 HEAD 대비 변경 파일·diff 를 만들었다. 실제 `git diff HEAD` 와 변경 파일 목록·줄 수가 일치(수정·삭제·신규·바이너리·한글 파일명·무시 폴더, 48개 파일, 수십 ms). 알게 된 것:
-  1. 브라우저 빌드는 전역 `Buffer` 를 요구한다 → `buffer@6.0.3`(+ `base64-js`, `ieee754`) 폴리필이 필요하다. jsdelivr `+esm` 은 의존성을 CDN 절대경로로 import 하므로 로컬 경로로 바꿔 서버에서 직접 제공한다(사내망 CDN 불가 전제). 파일 크기: isomorphic-git umd.min 223,749B, buffer esm 25,876B, base64-js 1,897B, ieee754 1,332B.
-  2. isomorphic-git 은 **diff 텍스트를 만들지 않는다**(변경 탐지만). 통합 diff 는 직접 만들어야 한다. 단순 LCS(동적계획법)는 큰 파일에서 틀렸다(2,400줄 사이 2줄 변경을 2,401/2,401 로 계산) → Myers O(ND) 로 교체해 정확해졌다. 구현 시 jsdiff 같은 검증된 라이브러리 사용을 검토한다.
-  3. 줄바꿈(CRLF): isomorphic-git 은 **레포의 `.git/config` 에 있는 `core.autocrlf` 만** 반영한다. Git for Windows 는 보통 시스템 전역 설정에 두는데 브라우저는 읽을 수 없다 → 그 환경에서 `statusMatrix` 가 CRLF 파일을 변경으로 오탐한다(시험으로 재현). 대응: HEAD blob 과 작업 파일을 CRLF→LF 정규화 후 직접 비교하고, 줄바꿈만 다른 파일은 diff 에서 제외한다. `statusMatrix` 는 신규(untracked) 탐지에만 쓴다.
-  4. 건너뛴 폴더(`node_modules` 등) 안에 **추적되는 파일**이 있으면 삭제로 오인된다 → 건너뛴 폴더 안 추적 파일 수를 검사한다(시험 페이지에 구현).
-  5. 생성한 diff 는 git 과 표기가 조금 다르다(`index` 줄·`new file mode` 줄·`@@` 뒤 함수 문맥 없음, 한 줄 hunk 는 `-1,1`). 내용·범위는 동일.
-  6. 라이선스: isomorphic-git MIT(의존 pako MIT+Zlib, crc-32·clean-git-ref Apache-2.0 등), buffer MIT, base64-js MIT, ieee754 BSD-3-Clause → 사내 무료 사용 가능, 구현 시 `THIRD_PARTY_NOTICES` 로 고지문 보관(Apache-2.0 전문 포함).
-- (시험 확인 2026-12-09) 실제 레포 `sds-ax-training`(추적 74개, Git for Windows 시스템 설정 `core.autocrlf=true`, 작업 파일 70개가 CRLF·HEAD blob 은 LF): 변경이 없는데도 `statusMatrix` 는 70개를 변경으로 오탐했고(위 3번 실제 재현), 우리 정규화 비교는 모두 제외해 실제 `git status` 와 같은 0건이 나왔다. 변경을 심은 복제본(수정 3·삭제 1·신규 1·줄바꿈만 변경 1)에서도 파일 목록과 줄 수가 `git diff HEAD --numstat` 와 전부 일치했다. 속도: 파일 171개 읽기 포함 약 0.65초(`statusMatrix` 0.4초, 자체 비교 0.19초). 단, 브라우저 파일 선택/끌어다 놓기 자체는 자동화 못 해 로컬 서버(127.0.0.1)로 같은 파일 목록을 흉내 낸 시험이다. `statusMatrix` 는 신규 파일 탐지에만 쓰고 오탐 비용(0.4초)이 있으므로 구현 시 `listFiles`+자체 비교로 대체할지 검토한다.
-- 미확인: 수천 파일 규모 레포의 속도, 실제 브라우저 끌어다 놓기 경로에서의 CRLF(위는 서버로 흉내 낸 입력).
-- (확정) 제출 형태는 PDF 규약: `mini-pjt_{이름}/` 구조, public repo push + Google Form. 훈련 레포의 `miniprj/` 규약은 따르지 않는다.

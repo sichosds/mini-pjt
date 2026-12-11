@@ -755,7 +755,8 @@ class SettingsTests(unittest.TestCase):
     """범용화 설정: 새 이름·옛 이름 호환, 경로 해석, `.env` 다시 읽기."""
 
     ENV_KEYS = ["LLM_PROVIDER", "LLM_MODEL", "BEDROCK_MODEL_ID", "LLM_ENDPOINT_URL", "GIT_TOKEN", "GITHUB_READ_TOKEN", "GIT_ALLOWED_HOSTS",
-                "KNOWLEDGE_DIR", "EMBED_PROVIDER", "EMBED_MODEL", "BEDROCK_EMBED_MODEL_ID", "TLS_VERIFY", "TLS_CA_BUNDLE", "GIT_ALLOW_HTTP"]
+                "KNOWLEDGE_DIR", "EMBED_PROVIDER", "EMBED_MODEL", "BEDROCK_EMBED_MODEL_ID", "TLS_VERIFY", "TLS_CA_BUNDLE", "GIT_ALLOW_HTTP",
+                "REPO_LOCAL_PATH"]
 
     def _load(self, **env):
         import os
@@ -792,6 +793,11 @@ class SettingsTests(unittest.TestCase):
     def test_absolute_path_is_kept(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(Path(self._load(KNOWLEDGE_DIR=tmp).knowledge_dir), Path(tmp))
+
+    def test_repo_local_path_relative_to_project_root(self) -> None:
+        # README 대로 상대 경로를 주면 실행 위치(cwd)와 무관하게 프로젝트 루트 기준이어야 번들 fetch 가 된다
+        self.assertEqual(Path(self._load(REPO_LOCAL_PATH="data/leave-approval-api.bundle").repo_local_path), (ROOT / "data" / "leave-approval-api.bundle").resolve())
+        self.assertEqual(self._load().repo_local_path, "")  # 비우면 git 서버(토큰) 경로
 
     def test_live_env_rereads_dotenv_without_restart(self) -> None:
         import os
@@ -1478,6 +1484,37 @@ class AbuseProtectionTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 429)
         self.assertIn("Retry-After", resp.headers)
         self.assertEqual(set(_json.loads(resp.body)), {"answer", "contexts", "trace"})
+
+    def test_real_app_keeps_contract_on_bad_body_and_chunked_overflow(self) -> None:
+        # 실제 FastAPI 앱으로 시험한다: 검증 실패(422)·chunked 상한 초과(413) 모두 규약 키와 charset=utf-8 을 지킨다
+        import dataclasses
+        from unittest import mock
+
+        from fastapi.testclient import TestClient
+
+        import src.api as api
+
+        s = dataclasses.replace(api.get_settings(), max_request_bytes=1024)
+        with mock.patch.object(api, "get_settings", return_value=s), mock.patch.object(api, "log_event"):
+            client = TestClient(api.app)
+            json_header = {"Content-Type": "application/json"}
+            for body in (b"{bad", b'{"q": "x"}', b'{"question": 1}'):
+                res = client.post("/query", content=body, headers=json_header)
+                self.assertEqual(res.status_code, 422)
+                self.assertIn("charset=utf-8", res.headers["content-type"])
+                self.assertEqual(set(res.json()), {"answer", "contexts", "trace"})
+            res = client.post("/followup", content=b'{"question": "x"}', headers=json_header)
+            self.assertEqual((res.status_code, res.json()["meta"]["reason"]), (422, "input"))
+
+            def chunks():  # Content-Length 없이(chunked) 상한을 넘는 본문
+                yield b'{"question": "' + b"x" * 800
+                yield b"x" * 800 + b'"}'
+
+            res = client.post("/query", content=chunks(), headers=json_header)
+            self.assertNotIn("content-length", {k.lower() for k in res.request.headers})
+            self.assertEqual(res.status_code, 413)
+            self.assertIn("charset=utf-8", res.headers["content-type"])
+            self.assertEqual(set(res.json()), {"answer", "contexts", "trace"})
 
     def test_admin_key_required_only_when_configured(self) -> None:
         import asyncio

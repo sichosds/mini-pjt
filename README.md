@@ -33,16 +33,19 @@ push 전 변경이 다른 코드·제품 기능·코딩 규칙에 미치는 영�
 - 요청·응답 형식(`question` 한 필드, `answer`·`contexts`·`trace` 세 키)은 제출 규약 그대로입니다.
 
 ## 실행 방법
+전제: Python 3.12 이상(검증은 3.14), 시스템에 `git` 실행 파일(서버가 HEAD 를 fetch·archive 한다).
 ```bash
+python -m venv .venv && .venv\Scripts\activate   # macOS·Linux: source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env        # AWS 키 입력, 사내 환경이면 아래 설정 참고 (커밋 금지)
+copy .env.example .env      # macOS·Linux: cp. AWS 키 입력, 사내 환경이면 아래 설정 참고 (커밋 금지)
 python -m src.ops.doctor        # (선택) LLM·도구 호출·임베딩·git·폴더 점검
 uvicorn src.api:app --port 8000
 curl -X POST localhost:8000/query -H "Content-Type: application/json" -d '{"question": "..."}'
 ```
+- **GitHub 토큰 없이 재현하기**: 대상 레포는 비공개라 토큰이 없으면 HEAD 를 가져올 수 없습니다. 서버 `.env` 에 `REPO_LOCAL_PATH=data/leave-approval-api.bundle`(프로젝트 루트 기준 상대 경로 가능)을 넣으면 서버가 GitHub 대신 제출물에 든 번들에서 HEAD 를 가져옵니다. 평가(`run_eval.py`)와 시연 모두 이 설정으로 같은 결과를 재현합니다.
 - `question` 에는 `repo_url:`·`head_sha:` 두 줄, 빈 줄, diff 를 넣습니다. 브라우저 화면(`http://localhost:8000/`)이 이것을 대신 만들어 줍니다.
 - 단위 테스트(Bedrock·GitHub 없이 돈다): `python -m unittest evaluation.test_guardrails`
-- 평가(서버를 띄운 뒤): `python evaluation/run_eval.py --repeat 3 --name round2 [--ragas]`
+- 평가(서버를 띄운 뒤, 토큰이 없으면 위 `REPO_LOCAL_PATH` 설정 필요): `python evaluation/run_eval.py --repeat 3 --name round2 [--ragas]`
 
 ### 시연용 폴더 (외부 레포 없이 화면 시연)
 화면은 "git 폴더를 고르면 HEAD 와 비교해 변경을 잡는" 방식이라, 시연에는 변경이 들어 있는 폴더가 필요합니다. 번들(`data/leave-approval-api.bundle`)에서 제품 레포를 복원하고 시나리오 변경을 **커밋 없이 작업 트리에만** 적용한 폴더를 만듭니다.

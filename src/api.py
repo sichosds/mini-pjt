@@ -18,6 +18,8 @@ from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Callable
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -115,6 +117,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="코드 리뷰·변경 영향평가 Agent", lifespan=lifespan)
 app.add_middleware(BodyLimitMiddleware, limit=lambda: get_settings().max_request_bytes)  # 본문 상한(기본 10MB) 초과는 413
+
+_CONTRACT_PATHS = ("/query", "/followup")  # 응답 본문 규약(세 키, /followup 은 meta 도)을 지키는 경로
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, exc: RequestValidationError) -> Response:
+    """본문이 JSON 이 아니거나 필드가 빠진 요청. `/query`·`/followup` 은 규약의 키와 charset=utf-8 을 유지해 422 로 답한다."""
+    if request.url.path not in _CONTRACT_PATHS:
+        return await request_validation_exception_handler(request, exc)
+    shape = '{"review_id": "...", "question": "..."}' if request.url.path == "/followup" else '{"question": "..."}'
+    data, _ = limit_body(request.url.path, f"요청 형식이 올바르지 않습니다. 본문은 {shape} 형태의 JSON 이어야 합니다.", 422, reason="input")
+    return Response(content=data, status_code=422, media_type="application/json; charset=utf-8", headers={"Cache-Control": "no-store"})
+
 
 _VISIT_PATHS = ("/", "/index.html")  # 첫 화면 접속만 기록한다(정적 파일·API 호출은 제외)
 

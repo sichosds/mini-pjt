@@ -71,18 +71,22 @@ class BodyLimitMiddleware:
             return
         total = 0
         started = False
+        over = False  # 상한을 넘었다. 이후 앱이 보내는 응답(FastAPI 가 본문 파싱 오류로 바꾼 400 등)은 버리고 413 으로 답한다
 
         async def counted_receive() -> Message:
-            nonlocal total
+            nonlocal total, over
             msg = await receive()
             if msg.get("type") == "http.request":
                 total += len(msg.get("body", b""))
                 if total > cap:
+                    over = True
                     raise _TooLarge
             return msg
 
         async def tracked_send(msg: Message) -> None:
             nonlocal started
+            if over and not started:
+                return
             if msg.get("type") == "http.response.start":
                 started = True
             await send(msg)
@@ -90,8 +94,9 @@ class BodyLimitMiddleware:
         try:
             await self.app(scope, counted_receive, tracked_send)
         except _TooLarge:
-            if not started:
-                await reject(total)
+            pass
+        if over and not started:
+            await reject(total)
 
 
 class RateLimiter:
