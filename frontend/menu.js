@@ -32,6 +32,8 @@ export function openMenu(anchor, { header, items, onPick }) {
     const below = a.bottom + 6 + h <= innerHeight - 8;
     menu.style.left = Math.max(8, Math.min(a.right - w, innerWidth - w - 8)) + "px";
     menu.style.top = (below ? a.bottom + 6 : Math.max(8, a.top - 6 - h)) + "px";
+    // 나타날 때 누른 버튼 쪽에서 펼쳐지도록 기준점을 버튼 가운데(가로)와 맞닿은 모서리(세로)에 둔다
+    menu.style.transformOrigin = `${Math.max(0, Math.min(w, a.left + a.width / 2 - parseFloat(menu.style.left)))}px ${below ? "0" : "100%"}`;
   };
   place();
 

@@ -14,7 +14,7 @@ from typing import Any
 
 from langchain_core.documents import Document
 
-from src.settings import COLLECTION_NAME, Settings, get_settings
+from src.core.settings import COLLECTION_NAME, Settings, get_settings
 
 _RULE_HEADING = re.compile(r"^((?:CR|FD)-[A-Z]{2,3}-\d{3})\s+(.*)$")
 _IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9]+)*")
@@ -26,39 +26,190 @@ DEFAULT_EMBED_SIGNATURE = ("bedrock", "amazon.titan-embed-text-v2:0", "")  # 이
 # ── 청킹 ────────────────────────────────────────────────────────
 
 
-def load_chunks(data_dir: Path | str | None = None, rule_prefixes: tuple[str, ...] | None = None) -> list[Document]:
-    """지식 폴더(`KNOWLEDGE_DIR`, 기본 `data/`)의 `*.md`(README 제외)를 `## 제목` 단위로 나눠 Document 리스트로 만든다.
+_FENCE = re.compile(r"^\s*(```|~~~)")
+_FRONT = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+_WIKILINK = re.compile(r"(?<!!)\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|([^\[\]]*))?\]\]")
+_WIKI_EMBED = re.compile(r"!\[\[[^\]]*\]\]")
 
-    `## CR-SQL-001 제목` 처럼 규칙 ID 로 시작하는 제목은 ID 단위(`doc_id = 파일명#규칙ID`)로, 그 밖의 사내 문서는
-    제목 단위(`doc_id = 파일명#제목`)로 나눈다.
+
+def iter_knowledge_files(root: Path, s: Settings | None = None) -> tuple[list[Path], int]:
+    """지식 폴더의 `.md` 목록(제외 규칙 적용)과 제외한 파일 수를 돌려준다.
+
+    `KNOWLEDGE_RECURSIVE` 면 하위 폴더까지 읽고, `KNOWLEDGE_EXCLUDE_FILES`(index.md·log.md 등)와
+    `KNOWLEDGE_EXCLUDE_DIRS`(raw·assets·.obsidian 등) 는 지식이 아니므로 건너뛴다.
+    """
+    s = s or get_settings()
+    ex_files = {x.lower() for x in s.knowledge_exclude_files}
+    ex_dirs = {x.lower() for x in s.knowledge_exclude_dirs}
+    keep: list[Path] = []
+    skipped = 0
+    for md in sorted(root.glob("**/*.md" if s.knowledge_recursive else "*.md")):
+        rel = md.relative_to(root)
+        if md.name.lower() in ex_files or any(part.lower() in ex_dirs for part in rel.parts[:-1]):
+            skipped += 1
+            continue
+        keep.append(md)
+    return keep, skipped
+
+
+def _split_frontmatter(text: str) -> tuple[dict[str, str], str]:
+    """문서 맨 위 `---` 블록(YAML frontmatter)을 떼어 `{키: 값}` 과 본문으로 나눈다. 목록 값은 쉼표로 이어 붙인다."""
+    m = _FRONT.match(text)
+    if not m:
+        return {}, text
+    meta: dict[str, str] = {}
+    cur = ""
+    for line in m.group(1).splitlines():
+        kv = re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", line)
+        if kv:
+            cur = kv.group(1).lower()
+            meta[cur] = kv.group(2).strip().strip("[]").strip()
+        elif cur and (li := re.match(r"^\s*-\s+(.*)$", line)):
+            meta[cur] = (meta[cur] + ", " if meta[cur] else "") + li.group(1).strip()
+    return {k: v.strip("'\" ") for k, v in meta.items()}, text[m.end():]
+
+
+def _outline(text: str, level: int) -> tuple[str, list[tuple[str, str]]]:
+    """`level` 단계 제목(`##` 이면 2)으로 나눠 (첫 제목 앞 글, [(제목, 본문)])을 돌려준다. 코드 블록 안의 `#` 는 제목이 아니다."""
+    head_re = re.compile(r"^#{%d}\s+(.+?)\s*$" % level)
+    intro: list[str] = []
+    sections: list[tuple[str, list[str]]] = []
+    in_fence = False
+    for line in text.splitlines():
+        if _FENCE.match(line):
+            in_fence = not in_fence
+        m = None if in_fence else head_re.match(line)
+        if m:
+            sections.append((m.group(1), []))
+        else:
+            (sections[-1][1] if sections else intro).append(line)
+    return "\n".join(intro), [(h, "\n".join(b)) for h, b in sections]
+
+
+def _clean_wikilinks(text: str) -> tuple[str, list[str]]:
+    """`[[문서|표시]]` 를 표시 글로, `[[문서]]` 를 문서 이름으로 바꾸고 연결된 문서 이름을 모은다. 코드 블록은 건드리지 않는다."""
+    links: list[str] = []
+
+    def sub(m: re.Match[str]) -> str:
+        target = m.group(1).strip()
+        if target and target not in links:
+            links.append(target)
+        return (m.group(2) or target).strip()
+
+    out: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if _FENCE.match(line):
+            in_fence = not in_fence
+            out.append(line)
+        elif in_fence:
+            out.append(line)
+        else:
+            out.append(_WIKILINK.sub(sub, _WIKI_EMBED.sub("", line)))
+    return "\n".join(out), links
+
+
+def _pack(body: str, limit: int) -> list[str]:
+    """긴 본문을 빈 줄(문단) 단위로 limit 글자 안팎으로 묶는다. 한 문단이 limit 보다 길면 줄 단위로 자른다."""
+    parts: list[str] = []
+    cur = ""
+    for para in re.split(r"\n\s*\n", body):
+        pieces = [para] if len(para) <= limit else [
+            "\n".join(g) for g in _group_lines(para.splitlines(), limit)
+        ]
+        for piece in pieces:
+            if cur and len(cur) + len(piece) + 2 > limit:
+                parts.append(cur)
+                cur = piece
+            else:
+                cur = f"{cur}\n\n{piece}" if cur else piece
+    if cur.strip():
+        parts.append(cur)
+    return parts or [body]
+
+
+def _group_lines(lines: list[str], limit: int) -> list[list[str]]:
+    """줄을 limit 글자를 넘지 않게 묶는다(한 줄이 limit 보다 길면 그 줄만 따로 둔다)."""
+    groups: list[list[str]] = []
+    cur: list[str] = []
+    size = 0
+    for ln in lines:
+        if cur and size + len(ln) + 1 > limit:
+            groups.append(cur)
+            cur, size = [], 0
+        cur.append(ln)
+        size += len(ln) + 1
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def _split_long(head: str, body: str, limit: int) -> list[tuple[str, str]]:
+    """본문이 limit 글자를 넘으면 `###` 소제목 단위로, 그래도 길면 문단 단위로 나눈다. 짧으면 그대로 [(제목, 본문)]."""
+    if len(body) <= limit:
+        return [(head, body)]
+    lead, subs = _outline(body, 3)
+    pieces = ([(head, lead)] if lead.strip() else []) + [(f"{head} / {h}", b) for h, b in subs]
+    out: list[tuple[str, str]] = []
+    for h, b in pieces or [(head, body)]:
+        out.extend((h, part) for part in (_pack(b, limit) if len(b) > limit else [b]))
+    return out
+
+
+def load_chunks(data_dir: Path | str | None = None, rule_prefixes: tuple[str, ...] | None = None) -> list[Document]:
+    """지식 폴더(`KNOWLEDGE_DIR`, 기본 `data/`)의 `*.md` 를 `## 제목` 단위로 나눠 Document 리스트로 만든다.
+
+    - `## CR-SQL-001 제목` 처럼 규칙 ID 로 시작하는 제목은 ID 단위(`doc_id = 경로#규칙ID`), 그 밖의 문서는 제목 단위(`경로#제목`).
+    - 하위 폴더도 읽고(`경로` 는 지식 폴더 기준 상대 경로), index.md·log.md 같은 비지식 파일은 건너뛴다(설정으로 바꾼다).
+    - 문서 맨 위 frontmatter 는 떼어 내고 title·tags 만 조각에 반영한다. `[[위키 링크]]` 는 글자로 바꾸고 연결된 문서는 `관련:` 줄로 남긴다.
+    - `##` 가 하나도 없는 문서는 통째로 한 조각(`경로#개요`)이다. 첫 `##` 앞 소개글은 `KNOWLEDGE_INCLUDE_INTRO` 일 때만 넣는다.
+    - 한 조각이 `KNOWLEDGE_MAX_CHARS` 를 넘으면 `###`·문단 단위로 나눈다. 같은 제목이 겹치면 `제목 (2)` 로 구분한다.
     """
     s = get_settings()
     root = Path(data_dir) if data_dir is not None else Path(s.knowledge_dir)
     prefixes = tuple(rule_prefixes) if rule_prefixes is not None else tuple(s.knowledge_rule_prefixes)
+    limit = s.knowledge_max_chars
     docs: list[Document] = []
-    for md in sorted(root.glob("*.md")):
-        if md.name.lower() == "readme.md":
-            continue
-        text = md.read_text(encoding="utf-8")
+    seen: dict[str, int] = {}  # 같은 파일에 같은 제목이 또 나오면 id 가 겹쳐 적재가 깨지므로 (2), (3) 을 붙인다
+    files, _ = iter_knowledge_files(root, s)
+    for md in files:
+        rel = md.relative_to(root).as_posix()
+        meta, text = _split_frontmatter(md.read_text(encoding="utf-8-sig"))
         title_m = re.search(r"^#\s+(.+)$", text, re.M)
-        title = title_m.group(1).strip() if title_m else md.stem
+        title = meta.get("title") or (title_m.group(1).strip() if title_m else md.stem)
+        tags = meta.get("tags", "")
         kind = "rule" if md.name.startswith(prefixes) else "feature"
-        for section in re.split(r"^##\s+", text, flags=re.M)[1:]:
-            head, _, body = section.partition("\n")
+        intro, sections = _outline(text, 2)
+        intro_body = "\n".join(ln for ln in intro.splitlines() if not re.match(r"^#\s+", ln)).strip()
+        # (키, 표시 제목, 본문, rule_id, 종류, 메타 title)
+        entries: list[tuple[str, str, str, str, str, str]] = []
+        if intro_body and (s.knowledge_include_intro or not sections):
+            entries += [("개요", "개요", part, "", "page", title) for _, part in _split_long("개요", intro_body, limit)]
+        for head, body in sections:
             head = head.strip()
             if not head:
                 continue
             m = _RULE_HEADING.match(head)
-            if m:
-                rule_id, rule_title = m.group(1), m.group(2).strip()
-                content, doc_key = f"[{title}] {rule_id} {rule_title}\n{body.strip()}", rule_id
-            else:  # ID 형식이 아닌 사내 문서: 제목이 곧 식별자다
-                rule_id, rule_title = "", head
-                content, doc_key = f"[{title}] {head}\n{body.strip()}", head
+            rule_id, rule_title = (m.group(1), m.group(2).strip()) if m else ("", head)
+            label = f"{rule_id} {rule_title}" if m else head
+            for sub_label, part in _split_long(label, body.strip(), limit):
+                entries.append((rule_id if m else sub_label, sub_label, part, rule_id, "section", rule_title if m else sub_label))
+        for key, label, body, rule_id, level, meta_title in entries:
+            body, links = _clean_wikilinks(body)
+            seen[f"{rel}#{key}"] = seen.get(f"{rel}#{key}", 0) + 1
+            n = seen[f"{rel}#{key}"]
+            doc_key = key if n == 1 else f"{key} ({n})"
+            lines = [f"[{title}] {label}"]
+            if tags:
+                lines.append(f"태그: {tags}")
+            lines.append(body.strip())
+            if links:
+                lines.append("관련: " + ", ".join(links))
             docs.append(
                 Document(
-                    page_content=content,
-                    metadata={"doc_id": f"{md.name}#{doc_key}", "rule_id": rule_id, "source": md.name, "kind": kind, "title": rule_title},
+                    page_content="\n".join(lines),
+                    metadata={"doc_id": f"{rel}#{doc_key}", "rule_id": rule_id, "source": rel, "kind": kind,
+                              "title": meta_title, "level": level},
                 )
             )
     return docs
@@ -129,7 +280,7 @@ def build_vectorstore(
     """
     from langchain_chroma import Chroma
 
-    from src.llm import get_embeddings
+    from src.core.llm import get_embeddings
 
     s = settings or get_settings()
     emb = embeddings or get_embeddings(s)
@@ -145,12 +296,76 @@ def build_vectorstore(
 
     store = open_store()
     same = marker.exists() and marker.read_text(encoding="utf-8").strip() == fp
-    if rebuild or not same or store._collection.count() != len(docs):
+    if rebuild or not same or store._collection.count() != len({d.metadata["doc_id"] for d in docs}):
         store.delete_collection()
         store = open_store()
         store.add_documents(docs, ids=[d.metadata["doc_id"] for d in docs])
         marker.write_text(fp, encoding="utf-8")
     return store
+
+
+def knowledge_report(data_dir: Path | str | None = None, rule_prefixes: tuple[str, ...] | None = None) -> dict[str, Any]:
+    """지식 폴더 점검: 읽은 파일 수, 제외한 파일 수(index.md 등), 조각 수, 조각이 하나도 안 나온 파일(내용이 빈 문서), 번호를 붙여 구분한 제목."""
+    s = get_settings()
+    root = Path(data_dir) if data_dir is not None else Path(s.knowledge_dir)
+    docs = load_chunks(root, rule_prefixes)
+    paths, skipped = iter_knowledge_files(root, s)
+    files = [p.relative_to(root).as_posix() for p in paths]
+    with_chunks = {d.metadata["source"] for d in docs}
+    return {
+        "files": len(files),
+        "skipped_files": skipped,
+        "chunks": len(docs),
+        "empty_files": [f for f in files if f not in with_chunks],
+        "renumbered_titles": [d.metadata["doc_id"] for d in docs if re.search(r" \(\d+\)$", d.metadata["doc_id"])],
+    }
+
+
+def sync_knowledge(
+    settings: Settings | None = None,
+    embeddings: Any = None,
+    chroma_dir: Path | str | None = None,
+    collection: str | None = None,
+) -> dict[str, Any]:
+    """지식 폴더와 벡터DB 를 맞춘다. 바뀐 조각만 다시 임베딩하고, 컬렉션은 지우지 않는다.
+
+    서버가 떠 있는 동안 호출해도 진행 중인 검색이 깨지지 않도록(컬렉션을 지우면 열려 있는 검색기가 죽는다)
+    추가·수정은 upsert, 사라진 조각은 개별 삭제로 처리한다. 처음 적재(지문 파일이 없거나 컬렉션이 빔)는 전체 적재다.
+    반환: {"mode": full|incremental|unchanged, "added", "updated", "removed", "unchanged", "chunks"}
+    """
+    from langchain_chroma import Chroma
+
+    from src.core.llm import get_embeddings
+
+    s = settings or get_settings()
+    chroma_dir = Path(chroma_dir) if chroma_dir is not None else Path(s.chroma_dir)
+    collection = collection or collection_name(s)
+    chroma_dir.mkdir(parents=True, exist_ok=True)
+    docs = load_chunks(Path(s.knowledge_dir), s.knowledge_rule_prefixes)
+    by_id = {d.metadata["doc_id"]: d for d in docs}
+    fp = _fingerprint(docs, "|".join(embed_signature(s)) if embed_signature(s) != DEFAULT_EMBED_SIGNATURE else "")
+    marker = chroma_dir / f"{collection}.fingerprint"
+    emb = embeddings or get_embeddings(s)
+    store = Chroma(collection_name=collection, embedding_function=emb, persist_directory=str(chroma_dir))
+
+    if not marker.exists() or store._collection.count() == 0:
+        build_vectorstore(emb, chroma_dir, collection, rebuild=True, settings=s)
+        return {"mode": "full", "added": len(by_id), "updated": 0, "removed": 0, "unchanged": 0, "chunks": len(by_id)}
+
+    got = store.get(include=["documents"])
+    old = dict(zip(got["ids"], got["documents"]))
+    added = [i for i in by_id if i not in old]
+    changed = [i for i in by_id if i in old and old[i] != by_id[i].page_content]
+    removed = [i for i in old if i not in by_id]
+    if removed:
+        store.delete(ids=removed)
+    todo = [by_id[i] for i in added + changed]
+    if todo:
+        store.add_documents(todo, ids=[d.metadata["doc_id"] for d in todo])
+    marker.write_text(fp, encoding="utf-8")  # 모두 끝난 뒤에만 쓴다(중간에 실패하면 다음 기동 때 전체를 다시 맞춘다)
+    mode = "incremental" if (added or changed or removed) else "unchanged"
+    return {"mode": mode, "added": len(added), "updated": len(changed), "removed": len(removed),
+            "unchanged": len(by_id) - len(added) - len(changed), "chunks": len(by_id)}
 
 
 def get_retriever(

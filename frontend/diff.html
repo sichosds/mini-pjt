@@ -5,16 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#ffffff">
 <title>2. 변경 확인 · 코드 리뷰·변경 영향평가</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
+<a class="skip-link" href="#main">본문으로 건너뛰기</a>
 <div class="app">
   <header class="app-bar"><div class="app-bar__in">
-    <a class="brand" href="index.html"><span class="brand__mark" aria-hidden="true">R</span>코드 리뷰·변경 영향평가</a>
+    <a class="brand" href="index.html"><span class="brand__mark" aria-hidden="true"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 5.5h6M6.5 2.5v6"/><path d="M8.5 13.5h6"/></svg></span>코드 리뷰·변경 영향평가</a>
     <div id="stepper"></div>
   </div></header>
 
-  <div class="container">
+  <main class="container" id="main" tabindex="-1">
     <header class="top">
       <h1 class="top__title" id="title">변경 내용을 확인하고 있어요</h1>
       <div class="top__subrow">
@@ -29,11 +31,11 @@
           <div class="list-header"><h2 class="list-header__title" id="h-base">기준 정보</h2></div>
           <div class="field">
             <label class="field__label" for="in-repo">repo_url</label>
-            <span class="field__box"><input id="in-repo" class="field__input" type="text" spellcheck="false" autocomplete="off" placeholder="저장소 주소(origin)"></span>
+            <span class="field__box"><input id="in-repo" class="field__input" type="text" readonly spellcheck="false" autocomplete="off" placeholder="저장소 주소를 찾지 못했어요"></span>
           </div>
           <div class="field">
             <label class="field__label" for="in-sha">head_sha</label>
-            <span class="field__box"><input id="in-sha" class="field__input" type="text" spellcheck="false" autocomplete="off" placeholder="HEAD 커밋"></span>
+            <span class="field__box"><input id="in-sha" class="field__input" type="text" readonly spellcheck="false" autocomplete="off" placeholder="HEAD 커밋을 찾지 못했어요"></span>
             <p class="field__help">서버가 이 커밋을 가져와 변경을 덮어서 검토해요. <span id="branch"></span></p>
           </div>
         </section>
@@ -41,7 +43,7 @@
         <div id="warnings"></div>
       </aside>
 
-      <main class="stack">
+      <div class="stack">
         <section class="card" aria-labelledby="h-files">
           <div class="list-header"><h2 class="list-header__title" id="h-files">변경된 파일</h2><div class="list-header__right" id="count"></div></div>
           <div class="select-bar" id="select-bar">
@@ -55,11 +57,11 @@
           <summary>서버로 보낼 diff 미리보기</summary>
           <div class="board-row__body"><pre id="diff-preview" class="preview"></pre></div>
         </details>
-      </main>
+      </div>
     </div>
 
     <section id="empty" class="card card--center hidden"></section>
-  </div>
+  </main>
   <div id="cta"></div>
 </div>
 <script type="module" src="diff_page.js"></script>

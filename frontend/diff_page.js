@@ -1,6 +1,6 @@
 // 2단계(변경 확인): 감지된 repo·SHA·변경 파일을 보여 주고, 리뷰 요청을 준비해 result.html 로 넘어간다.
 import { requireSession, getItem, setItem, removeItem, clearReviewId } from "./store.js";
-import { renderStepper, button, mountBottomBar, confirmDialog, showToast } from "./ui.js";
+import { renderStepper, button, mountBottomBar, confirmDialog, showToast, figureHtml } from "./ui.js";
 import { esc } from "./render.js";
 import { selectDiff } from "./diff_parse.js";
 import { mountReread } from "./reread.js";
@@ -48,7 +48,7 @@ function render(s) {
     $("empty").classList.remove("hidden");
     const d = document.createElement("div");
     d.className = "result";
-    d.innerHTML = `<div class="result__figure" aria-hidden="true">🙌</div><h5 class="result__title">리뷰할 변경이 없어요</h5><p class="result__desc">파일을 고친 뒤 다시 선택해 주세요.\n그래도 서버의 응답이 궁금하면 그대로 요청할 수 있어요.</p>`;
+    d.innerHTML = `${figureHtml("🙌")}<h2 class="result__title">리뷰할 변경이 없어요</h2><p class="result__desc">파일을 고친 뒤 다시 선택해 주세요.\n그래도 서버의 응답이 궁금하면 그대로 요청할 수 있어요.</p>`;
     $("empty").replaceChildren(d);
     if (w.children.length) $("empty").append(w);
   } else {
@@ -69,7 +69,7 @@ function render(s) {
       `<span class="badge badge--small badge--weak badge--${color}">${label}</span>` +
       `<div class="list-row__contents"><div class="list-row__top list-row__path">${esc(slash >= 0 ? e.path.slice(slash + 1) : e.path)}</div>` +
       (slash >= 0 ? `<div class="list-row__bottom">${esc(e.path.slice(0, slash))}</div>` : "") +
-      (e.binary ? `<div class="list-row__bottom">바이너리 파일 · 변경 사실만 전달해요</div>` : "") + `</div>` +
+      (e.binary ? `<div class="list-row__bottom">바이너리 파일이라 변경 사실만 전달해요</div>` : "") + `</div>` +
       (e.binary ? "" : `<div class="list-row__right"><span class="add">+${e.added}</span><span class="del">−${e.removed}</span></div>`);
     list.append(row);
   });

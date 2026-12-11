@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.guards import PathEscape, safe_resolve
-from src.schemas import ParsedRequest
+from src.core.schemas import ParsedRequest
 
 _SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _HEADER = re.compile(r"^(repo_url|head_sha|branch|author_mail|author_name)\s*:\s*(.*)$", re.I)

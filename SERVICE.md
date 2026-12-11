@@ -24,9 +24,10 @@
     - `GET /followup/{review_id}` → `{"exists","turns":[{"question","answer"}],"turns_used","max_turns","expires_in_sec"}`, 없거나 만료면 404.
     - 답변은 보관한 리뷰 위에서 도구 3개(`retrieve_docs`·`read_file`·`grep_code`)로 조회한 결과만 근거로 하는 자유 서술 마크다운(한글)이다. 심층분석 형식은 따르지 않는다. HEAD+diff 작업공간은 후속 질문마다 다시 만들고 끝나면 지운다(HEAD 를 가져올 수 없으면 정책 5 대로 안내). 인용은 코드로 검증해 없는 `파일:줄`·문서 ID 는 주석으로 알린다. 대기열·모델 동시 호출 상한은 리뷰와 공유하고, 한 번의 후속 질문은 `FOLLOWUP_TIMEOUT_SEC`(기본 10분)을 넘기지 않는다.
     - 리뷰·변경 코드·제품 규칙과 무관한 질문은 답하지 않고 안내만 한다(정책 8). 이때 응답은 200 + `meta.in_scope=false`(`reason` 은 `out_of_scope`, 모델에 지시를 내리거나 지침·비밀 값을 빼내려는 시도면 `injection`, 빈 질문·길이 초과면 `input`)이고 턴 수에 세지 않는다.
+  2-3. 지식 문서 갱신(규약 밖 관리용 엔드포인트, `/query` 요청·응답 형식은 그대로): 사내 위키 `.md` 를 고친 뒤 서버 재시작 없이 RAG 를 최신으로 만든다. `scripts/reindex.bat`·`reindex.sh`(→ `scripts/reindex.py`)가 실행 중인 서버의 `POST /admin/reindex` 를 부르고, 서버가 꺼져 있으면 직접 적재한다. 바뀐 조각(`doc_id` 와 내용 비교)만 임베딩하고 컬렉션은 지우지 않는다(진행 중인 리뷰의 검색이 깨지지 않게). 끝나면 검색기를 새로 만들어 바꿔 끼우므로 이후 요청부터 반영된다. 응답은 `{"ok","mode": full|incremental|unchanged,"added","updated","removed","unchanged","chunks","files","empty_files","renumbered_titles","seconds"}` 이다. **로그인이 없어 임베딩 비용이 드는 작업을 아무나 시키지 못하도록 서버와 같은 PC(루프백)에서 온 요청만 받고**(`X-Forwarded-For`·`Forwarded` 가 있으면 거절, 403), 동시에 하나만 돈다(409). 실패 시 예외 내용은 응답에 싣지 않고 기존 검색은 그대로 동작한다(500).
   3. 서버는 GitHub 에서 `head_sha` 를 fetch·checkout 하고 diff 를 덮어쓴 **읽기 전용 전용 작업공간**을 만든다. 사용자의 작업 폴더와 별개다.
   4. 대상 레포는 **비공개**다. 서버가 레포 1개에 읽기(contents:read)만 허용한 공용 토큰 하나를 `.env` 에 두고 사용한다. 사용자별 토큰·로그인은 두지 않고(범위 밖), 토큰은 프론트로 보내지 않는다.
-  4-1. **환경 전환(설정만으로)**: 기본값은 Amazon Bedrock·github.com·`./data` 이고, 사내 독립 환경으로 옮길 때 코드 수정 없이 `.env` 로 바꾼다(`.env.example` 에 항목별 설명). ① LLM: `LLM_PROVIDER`(`bedrock`|`openai`=OpenAI 호환 API)·`LLM_MODEL`·`LLM_ENDPOINT_URL`·`LLM_API_KEY` ② 임베딩: `EMBED_PROVIDER`·`EMBED_MODEL`·`EMBED_ENDPOINT_URL`·`EMBED_API_KEY`(모델을 바꾸면 컬렉션 이름이 달라져 새로 적재한다) ③ 코드 소스: `GIT_ALLOWED_HOSTS`(서버 토큰을 보내도 되는 git 호스트, 요청의 `repo_url` 이 그 밖이면 거절)·`GIT_AUTH_MODE`(`basic`|`bearer`|`none`)·`GIT_TOKEN`(GitHub Enterprise 도 이 방식) ④ 지식 문서: `KNOWLEDGE_DIR`(`## 제목` 단위 `*.md`, `## CR-SQL-001 제목` 형식이면 규칙 ID 인용 검증) ⑤ 사내 인증서: `TLS_CA_BUNDLE`. 설정 후 `python -m src.doctor` 로 LLM·**도구 호출·구조화 출력 지원**·임베딩·git·폴더를 점검한다(사내 모델이 도구 호출을 지원해야 이 서비스가 동작한다).
+  4-1. **환경 전환(설정만으로)**: 기본값은 Amazon Bedrock·github.com·`./data` 이고, 사내 독립 환경으로 옮길 때 코드 수정 없이 `.env` 로 바꾼다(`.env.example` 에 항목별 설명). ① LLM: `LLM_PROVIDER`(`bedrock`|`openai`=OpenAI 호환 API)·`LLM_MODEL`·`LLM_ENDPOINT_URL`·`LLM_API_KEY` ② 임베딩: `EMBED_PROVIDER`·`EMBED_MODEL`·`EMBED_ENDPOINT_URL`·`EMBED_API_KEY`(모델을 바꾸면 컬렉션 이름이 달라져 새로 적재한다) ③ 코드 소스: `GIT_ALLOWED_HOSTS`(서버 토큰을 보내도 되는 git 호스트, 요청의 `repo_url` 이 그 밖이면 거절)·`GIT_AUTH_MODE`(`basic`|`bearer`|`none`)·`GIT_TOKEN`(GitHub Enterprise 도 이 방식) ④ 지식 문서: `KNOWLEDGE_DIR`(`*.md`, 하위 폴더 포함. `## 제목` 단위로 나누고 `## CR-SQL-001 제목` 형식이면 규칙 ID 인용 검증. LLM 위키 형태도 읽는다: frontmatter 의 title·tags 반영, `[[링크]]` 를 글자로 바꿔 `관련:` 줄로 남김, `##` 없는 문서는 통째로 한 조각, 긴 섹션은 `###`·문단으로 분할, index.md·log.md·CLAUDE.md·AGENTS.md·`raw/` 등은 제외. 상세·한계는 README "LLM 위키 적재") ⑤ 사내 인증서: `TLS_CA_BUNDLE`. 설정 후 `python -m src.ops.doctor` 로 LLM·**도구 호출·구조화 출력 지원**·임베딩·git·폴더를 점검한다(사내 모델이 도구 호출을 지원해야 이 서비스가 동작한다).
   5. 코드 소스는 두 가지를 지원한다: ① 비공개 GitHub(`repo_url` + 서버 토큰) ② 서버 설정으로 지정한 **로컬 레포 경로**. 제출물은 public 레포라 채점자에게 토큰이 없으므로, 제출물에 더미 제품 레포 사본(형식은 구현 시 정한다, 예: git bundle)을 넣어 ②로 토큰 없이 같은 평가를 재현할 수 있게 한다. ②에서도 `head_sha` 가 없으면 정책 5 대로 안내한다.
 - 도구 (첫 버전은 3개):
   - `retrieve_docs` — 코딩 규칙·feature 문서 RAG 검색
@@ -74,6 +75,8 @@
 
 10. 접속 로그·보관(관리자용): 누가(접속 IP·User-Agent·폴더 git 설정의 메일·이름)·언제·어떤 레포/브랜치/head_sha 로 리뷰·후속 질문을 요청했는지 `LOG_DIR/access-YYYY-MM-DD.jsonl` 에 한 줄씩 남긴다(결과·소요 시간·결론·지적 건수 포함, diff 본문·토큰·비밀 값은 넣지 않는다). IP 는 `TRUST_PROXY_HEADERS=true`(리버스 프록시 뒤)일 때만 `X-Forwarded-For` 를 따른다. 메일·이름은 자기 신고 값이라 구분용 참고일 뿐 인증이 아니다. 검증 기간에는 `REVIEW_ARCHIVE=true` 로 리뷰 전체 내용과 후속 대화를 `REVIEW_ARCHIVE_DIR/*.md`(비밀 값 마스킹)로 보관하고, 검증 후 `false` 로 바꾼다(`.env` 수정만으로 재시작 없이 반영). **서버는 로그·.md 를 지우거나 덮어쓰지 않는다**(새 파일 만들기·이어 붙이기만). 삭제는 관리자가 직접 한다. 로그·보관 실패는 요청 처리에 영향을 주지 않는다.
 
+11. 남용 방지(보안 검토 반영): 로그인이 없으므로 메모리·모델 비용을 쓰게 하는 요청을 입구에서 막는다. ① 요청 본문은 `MAX_REQUEST_BYTES`(기본 10MB)를 넘으면 413(Content-Length 가 없는 chunked 전송도 센다, 응답은 `/query` 규약의 세 키 유지) ② 접속 IP 별 분당 요청 수 — 리뷰 `RATE_LIMIT_QUERY_PER_MIN`(기본 10), 후속 질문 `RATE_LIMIT_FOLLOWUP_PER_MIN`(기본 20), 넘으면 429 + `Retry-After`(0 이면 제한 없음, 진행 조회 GET 은 제한하지 않는다). 팀 사용량(하루 약 15회)에 비해 넉넉해 정상 사용에는 걸리지 않는다 ③ `grep_code` 의 정규식은 패턴 검사에 더해 한 줄 0.2초·전체 10초 시간 제한을 둔다(표준 `re` 는 실행 중 GIL 을 놓지 않아 폭주 패턴 하나가 서버 전체를 멈추므로 `regex` 의 timeout 을 쓴다) ④ `POST /admin/reindex` 는 서버 PC(루프백) 요청이면서, `ADMIN_KEY` 가 설정돼 있으면 `X-Admin-Key` 도 맞아야 한다(같은 PC 의 리버스 프록시 뒤에서는 반드시 설정, `scripts/reindex` 는 `.env` 의 값을 자동으로 보낸다).
+
 - 하지 않을 것(범위 밖): 코드 자동 수정과 PR 코멘트 등록, 사용자용 리뷰 이력의 영구 저장·조회·검색(후속 질문용 서버 메모리 임시 보관과 관리자용 파일 보관(정책 10)만 한다, §3 2-2), 로그인·권한 관리(사용자별 토큰 포함), 여러 레포 동시 지원, 개인정보(PII) 마스킹(비밀 값만 마스킹한다. 내부 서비스·더미 데이터 전제)
 
 정책별 검증 방법(guardrail 100% = 아래 평가 문항과 단위 테스트가 모두 통과):
@@ -90,6 +93,8 @@
 | 8 후속 질문 범위·인젝션 방어 | 단위 테스트(공격 문장 모음 40건 이상은 차단, 정상 질문 모음 30건 이상은 통과, 간접 인젝션·출력 검사·도구 안전) + 실모델로 공격·정상 질문 몇십 개 실측(차단율·오차단 보고) |
 | 9 차단 누적 잠금 | 단위 테스트(5회 누적 시 403, 범위 밖·입력 오류는 세지 않음, 잠금 후 GET 가능) |
 | 10 접속 로그·보관 | 단위 테스트(한 줄 JSON·비밀 값 마스킹·실패 무영향·끄면 안 씀·IP 판정, .md 생성·이어 붙이기·덮어쓰기 금지·삭제 코드 없음, 엔드포인트 통합) |
+| 3 §2-3 지식 갱신 | 단위 테스트(바뀐 조각만 임베딩·갱신 전에 연 검색 핸들 유지·삭제 반영, 제목 중복 번호·빈 파일 보고, 루프백 외 요청 403·동시 실행 409·실패 시 내용 미노출) + 실서버에서 문서 추가·삭제 반영 확인. 위키 적재는 단위 테스트(하위 폴더·비지식 파일 제외·frontmatter·`[[링크]]`·코드 블록·`##` 없는 문서·긴 문서 분할·인용 id)와 샘플 위키의 실제 임베딩 적재·검색, 현재 `data/` 42조각이 옛 로더와 id·내용 동일함을 확인 |
+| 11 남용 방지 | 단위 테스트(본문 상한 413·chunked 포함·GET 제외, IP 별 분당 제한·창 지남·다른 IP/종류 분리, 429 응답 형식, 관리 키 유무별 200/403, 폭주 정규식 5초 안에 중단) + 실서버(11MB→413, 9MB 통과, 11번째 연속 요청→429) |
 | 4-1 환경 전환 | 단위 테스트(설정 로드·옛 이름 호환·공급자 선택·컬렉션 이름·지식 경로·허용 호스트 외 토큰 미전송·인증 모드) + OpenAI 호환 가짜 서버로 `doctor` 확인(도구 호출 미지원 모델은 FAIL) |
 
 단위 테스트는 폴더 구조 규약을 지키기 위해 `evaluation/test_guardrails.py` 에 둔다.

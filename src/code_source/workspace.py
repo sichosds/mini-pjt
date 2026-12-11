@@ -17,10 +17,10 @@ from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from src.diffs import AppliedFile, apply_diff, parse_diff
+from src.code_source.diffs import AppliedFile, apply_diff, parse_diff
 from src.guards import mask_secrets
-from src.schemas import ParsedRequest
-from src.settings import Settings, get_settings
+from src.core.schemas import ParsedRequest
+from src.core.settings import Settings, get_settings
 
 _FULL_SHA = re.compile(r"^[0-9a-fA-F]{40}$")
 _REPO_PATH = re.compile(r"^/[\w.\-]+(?:/[\w.\-]+)+?(?:\.git)?/?$")  # /소유자/레포 (GitLab 하위 그룹처럼 더 깊어도 된다)

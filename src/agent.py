@@ -15,14 +15,14 @@ from langchain_core.messages import HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import END, START, StateGraph
 
-from src.diffs import FileDiff, parse_diff, parse_question
+from src.code_source.diffs import FileDiff, parse_diff, parse_question
 from src.guards import detect_injection, load_rule_ids, mask_secrets, verify_citations
-from src.llm import get_llm, get_llm_gate, get_text
-from src.schemas import ParsedRequest, ReviewReport
-from src.settings import Settings, get_settings
+from src.core.llm import get_llm, get_llm_gate, get_text
+from src.core.schemas import ParsedRequest, ReviewReport
+from src.core.settings import Settings, get_settings
 from src.tools import make_tools
 from src.tracing import ProgressTracker, TraceCollector
-from src.workspace import Workspace, WorkspaceError, prepare_workspace
+from src.code_source.workspace import Workspace, WorkspaceError, prepare_workspace
 
 # ── 프롬프트 ─────────────────────────────────────────────────────
 

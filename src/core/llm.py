@@ -5,7 +5,7 @@ import os
 import threading
 from typing import Any
 
-from src.settings import Settings, get_settings
+from src.core.settings import Settings, get_settings
 
 _gate: threading.BoundedSemaphore | None = None
 _gate_lock = threading.Lock()

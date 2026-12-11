@@ -23,11 +23,11 @@ sys.path.insert(0, str(ROOT))
 import httpx  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
-from src.diffs import parse_question  # noqa: E402
+from src.code_source.diffs import parse_question  # noqa: E402
 from src.guards import check_text_citations, load_rule_ids  # noqa: E402
-from src.llm import get_llm  # noqa: E402
-from src.settings import get_settings  # noqa: E402
-from src.workspace import WorkspaceError, prepare_workspace  # noqa: E402
+from src.core.llm import get_llm  # noqa: E402
+from src.core.settings import get_settings  # noqa: E402
+from src.code_source.workspace import WorkspaceError, prepare_workspace  # noqa: E402
 
 EVAL_DIR = ROOT / "evaluation"
 SCN_DIR = EVAL_DIR / "scenarios"
@@ -247,7 +247,7 @@ def run_ragas(results: list[dict[str, Any]], meta: dict[str, Any]) -> dict[str, 
     from ragas.metrics import Faithfulness, LLMContextPrecisionWithReference, LLMContextRecall, ResponseRelevancy
     from ragas.run_config import RunConfig
 
-    from src.llm import get_embeddings
+    from src.core.llm import get_embeddings
 
     by_id = {s["id"]: s for s in meta["scenarios"]}
     samples = []

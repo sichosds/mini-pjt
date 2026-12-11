@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-ROOT =Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent  # src/core/settings.py → 프로젝트 루트
 DATA_DIR = ROOT / "data"
 CHROMA_DIR = ROOT / "chroma_db"
 FRONTEND_DIR = ROOT / "frontend"
@@ -117,6 +117,11 @@ class Settings:
     git_auth_user: str = "x-access-token"
     knowledge_dir: str = str(DATA_DIR)
     knowledge_rule_prefixes: tuple[str, ...] = ("coding_rules_", "api_conventions")
+    knowledge_recursive: bool = True  # 하위 폴더까지 읽는다(위키는 폴더로 나뉜다)
+    knowledge_exclude_files: tuple[str, ...] = ("readme.md", "index.md", "log.md", "claude.md", "agents.md")  # 지식이 아닌 파일(소문자 비교)
+    knowledge_exclude_dirs: tuple[str, ...] = (".git", ".obsidian", ".trash", "node_modules", "raw", "assets")
+    knowledge_include_intro: bool = False  # 첫 `##` 앞의 소개글도 조각으로 넣는다(`##` 가 하나도 없는 문서는 이 값과 무관하게 통째로 넣는다)
+    knowledge_max_chars: int = 3000  # 한 조각의 최대 글자 수. 넘으면 `###`·문단 단위로 나눈다
     chroma_dir: str = str(CHROMA_DIR)
     workspace_dir: str = str(WORKSPACE_ROOT)
     access_log_enabled: bool = True
@@ -126,6 +131,11 @@ class Settings:
     review_archive_dir: str = str(ROOT / "review_archive")
     review_archive_include_diff: bool = True
     review_archive_include_trace: bool = False
+    # ── 남용 방지(보안 검토 반영) ──
+    max_request_bytes: int = 10 * 1024 * 1024  # 요청 본문 상한(바이트). 넘으면 413
+    rate_limit_query_per_min: int = 10  # 접속 IP 별 분당 리뷰 요청 수(0 이면 제한 없음)
+    rate_limit_followup_per_min: int = 20  # 접속 IP 별 분당 후속 질문 수(0 이면 제한 없음)
+    admin_key: str = ""  # 비우면 서버 PC(루프백) 제한만, 값이 있으면 X-Admin-Key 헤더도 맞아야 관리 엔드포인트가 열린다
 
 
 def load_settings() -> Settings:
@@ -171,6 +181,11 @@ def load_settings() -> Settings:
         git_auth_user=(env("GIT_AUTH_USER") or "x-access-token").strip(),
         knowledge_dir=resolve_path(env("KNOWLEDGE_DIR") or "", DATA_DIR),
         knowledge_rule_prefixes=_csv(env("KNOWLEDGE_RULE_PREFIXES"), ("coding_rules_", "api_conventions")),
+        knowledge_recursive=_bool(env("KNOWLEDGE_RECURSIVE"), True),
+        knowledge_exclude_files=tuple(x.lower() for x in _csv(env("KNOWLEDGE_EXCLUDE_FILES"), ("readme.md", "index.md", "log.md", "claude.md", "agents.md"))),
+        knowledge_exclude_dirs=tuple(x.lower() for x in _csv(env("KNOWLEDGE_EXCLUDE_DIRS"), (".git", ".obsidian", ".trash", "node_modules", "raw", "assets"))),
+        knowledge_include_intro=_bool(env("KNOWLEDGE_INCLUDE_INTRO"), False),
+        knowledge_max_chars=max(500, _int("KNOWLEDGE_MAX_CHARS", 3000)),
         chroma_dir=resolve_path(env("CHROMA_DIR") or "", CHROMA_DIR),
         workspace_dir=resolve_path(env("WORKSPACE_DIR") or "", WORKSPACE_ROOT),
         access_log_enabled=_bool(live_env("ACCESS_LOG_ENABLED"), True),
@@ -180,6 +195,10 @@ def load_settings() -> Settings:
         review_archive_dir=resolve_path(env("REVIEW_ARCHIVE_DIR") or "", ROOT / "review_archive"),
         review_archive_include_diff=_bool(env("REVIEW_ARCHIVE_INCLUDE_DIFF"), True),
         review_archive_include_trace=_bool(env("REVIEW_ARCHIVE_INCLUDE_TRACE"), False),
+        max_request_bytes=max(1024, _int("MAX_REQUEST_BYTES", 10 * 1024 * 1024)),
+        rate_limit_query_per_min=max(0, _int("RATE_LIMIT_QUERY_PER_MIN", 10)),
+        rate_limit_followup_per_min=max(0, _int("RATE_LIMIT_FOLLOWUP_PER_MIN", 20)),
+        admin_key=(env("ADMIN_KEY") or "").strip(),
     )
 
 

@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
-from src.schemas import ReviewReport
+from src.core.schemas import ReviewReport
 
 # ── 비밀 값 마스킹 ───────────────────────────────────────────────
 
@@ -150,8 +150,6 @@ def safe_resolve(root: Path, rel: str) -> Path:
 
 # ── 인용 검증 (정책 3, SERVICE.md §5) ─────────────────────────────
 
-_RULE_HEADING = re.compile(r"^##\s+((?:CR|FD)-[A-Z]{2,3}-\d{3})\b", re.M)
-_ANY_HEADING = re.compile(r"^##\s+(.+?)\s*$", re.M)
 _RULE_ID = re.compile(r"\b(?:CR|FD)-[A-Z]{2,3}-\d{3}\b")
 _CODE_CITE = re.compile(
     r"(?<![\w/.])((?:[\w.\-]+/)*[\w.\-]+\.(?:py|sql|ya?ml|md|json|toml|txt|ini|cfg)):(\d+)(?:\s*[-–~]\s*(\d+))?"
@@ -160,16 +158,21 @@ _REF = re.compile(r"^`?([^:\s`]+):(\d+)(?:\s*[-–~]\s*(\d+))?`?$")
 
 
 def load_rule_ids(data_dir: Path) -> set[str]:
-    """지식 폴더의 `*.md` 에서 문서 ID 집합을 만든다. `## 규칙ID 제목` 은 규칙 ID 를, 그 밖의 `## 제목`(사내 문서)은 제목을 ID 로 본다."""
+    """지식 폴더에서 인용으로 인정할 문서 ID 집합을 만든다. RAG 적재와 같은 로더(`load_chunks`)를 써서 둘이 어긋나지 않는다.
+
+    들어가는 값: 조각의 전체 id(`경로#제목`), 규칙 ID(`CR-SQL-001`), 그 밖의 `## 제목`(사내 문서)의 제목.
+    문서 통째(`#개요`)는 어느 문서에나 있는 이름이라 제목만으로는 인정하지 않고 전체 id 로만 인정한다.
+    """
+    from src.retriever import load_chunks
+
     ids: set[str] = set()
-    for md in sorted(Path(data_dir).glob("*.md")):
-        if md.name.lower() == "readme.md":
-            continue  # RAG 적재에서도 README 는 제외한다
-        text = md.read_text(encoding="utf-8")
-        ids.update(_RULE_HEADING.findall(text))
-        for head in _ANY_HEADING.findall(text):
-            if not _RULE_HEADING.match("## " + head):
-                ids.add(head)
+    for chunk in load_chunks(Path(data_dir)):
+        md = chunk.metadata
+        ids.add(md["doc_id"])
+        if md.get("rule_id"):
+            ids.add(md["rule_id"])
+        elif md.get("level") != "page":
+            ids.add(md["doc_id"].split("#", 1)[1])
     return ids
 
 
@@ -236,7 +239,7 @@ def verify_citations(report: ReviewReport, root: Path, rule_ids: set[str]) -> tu
             ok = False
             if ev.kind == "doc":
                 rid = ev.ref.split("#")[-1].strip().strip("`")
-                ok = rid in rule_ids
+                ok = rid in rule_ids or ev.ref.strip().strip("`") in rule_ids  # 규칙 ID·제목 또는 `경로#제목` 전체
             else:
                 m = _REF.match(ev.ref.strip())
                 ok = bool(m) and code_ref_ok(root, m.group(1), int(m.group(2)), int(m.group(3)) if m.group(3) else None, cache)

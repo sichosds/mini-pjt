@@ -18,15 +18,15 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
 
 from src.agent import _UnavailableRetriever  # 검색기를 못 만들 때의 대역(리뷰와 같은 방식으로 대응한다)
-from src.chat_guards import make_prompt_checker, neutralize_untrusted, sanitize_output, scan_chat_input, strip_instructions
-from src.diffs import parse_diff, parse_question
+from src.chat.chat_guards import make_prompt_checker, neutralize_untrusted, sanitize_output, scan_chat_input, strip_instructions
+from src.code_source.diffs import parse_diff, parse_question
 from src.guards import check_text_citations, load_rule_ids, mask_secrets
-from src.llm import get_llm, get_llm_gate, get_text
-from src.schemas import ScopeVerdict
-from src.settings import Settings, get_settings
+from src.core.llm import get_llm, get_llm_gate, get_text
+from src.core.schemas import ScopeVerdict
+from src.core.settings import Settings, get_settings
 from src.tools import make_tools
 from src.tracing import TraceCollector
-from src.workspace import WorkspaceError, prepare_workspace
+from src.code_source.workspace import WorkspaceError, prepare_workspace
 
 SCOPE_SYSTEM = """당신은 코드 리뷰 서비스의 후속 질문 분류기입니다. 사용자의 새 질문을 두 가지로 판단합니다.
 

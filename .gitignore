@@ -36,6 +36,11 @@ Thumbs.db
 
 # Claude Code 로컬 설정
 .claude/settings.local.json
+# 외부에서 받아 설치한 스킬(커밋하지 않는다)
+.claude/skills/
+
+# 시연용 폴더(번들에서 복원한 레포라 안에 .git 이 있다. 커밋하지 않는다)
+demo/work/
 
 # 로그
 logs/

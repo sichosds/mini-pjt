@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from src.guards import mask_secrets
-from src.llm import describe_models
-from src.settings import Settings, get_settings, live_env
+from src.core.llm import describe_models
+from src.core.settings import Settings, get_settings, live_env
 
 logger = logging.getLogger("review.access")
 _lock = threading.Lock()
@@ -201,7 +201,7 @@ def archive_review(
 
 def _diff_part(question: str) -> str:
     """요청 문자열에서 메타 헤더를 뺀 diff 본문."""
-    from src.diffs import parse_question
+    from src.code_source.diffs import parse_question
 
     return parse_question(question).diff
 

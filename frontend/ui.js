@@ -96,13 +96,29 @@ export function confirmDialog({ title, description, cancelLabel = "취소", conf
   });
 }
 
+// 안내 그림: 이모지는 기기마다 모양·색이 달라서, 같은 선 두께의 SVG 로 바꿔 보여 준다. tone 은 칩 색(warn 빨강, ok 초록, 없으면 회색)
+const SVG_OPEN = '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">';
+const FIGURES = {
+  "⚠️": { tone: "warn", svg: `${SVG_OPEN}<path d="M14 4.6l10.2 17.8a1 1 0 0 1-.9 1.5H4.7a1 1 0 0 1-.9-1.5z"/><path d="M14 11.6v5M14 20.3v.1"/></svg>` },
+  "✋": { tone: "", svg: `${SVG_OPEN}<circle cx="14" cy="14" r="10"/><path d="M7 7l14 14"/></svg>` },
+  "⏸️": { tone: "", svg: `${SVG_OPEN}<path d="M10.5 8v12M17.5 8v12"/></svg>` },
+  "🙌": { tone: "ok", svg: `${SVG_OPEN}<circle cx="14" cy="14" r="10"/><path d="M9.5 14.4l3.2 3.2 5.8-6.2"/></svg>` },
+};
+
+/** Result 의 그림 DOM 문자열. 모르는 문자열은 그대로 글자로 보여 준다. */
+export function figureHtml(figure) {
+  if (!figure) return "";
+  const f = FIGURES[figure];
+  return `<div class="result__figure"${f && f.tone ? ` data-tone="${f.tone}"` : ""} aria-hidden="true">${f ? f.svg : esc(figure)}</div>`;
+}
+
 /** Result 블록(오류·취소·빈 상태). */
 export function resultBlock({ figure, title, description, buttonEl }) {
   const d = document.createElement("div");
   d.className = "result";
   d.innerHTML =
-    (figure ? `<div class="result__figure" aria-hidden="true">${esc(figure)}</div>` : "") +
-    `<h5 class="result__title">${esc(title)}</h5>` +
+    figureHtml(figure) +
+    `<h2 class="result__title">${esc(title)}</h2>` +
     (description ? `<p class="result__desc">${esc(description)}</p>` : "");
   if (buttonEl) d.append(buttonEl);
   return d;

@@ -6,7 +6,7 @@
 
 ## 기술 스택 (고정 — 임의 변경 금지)
 - Python, LangChain, LangGraph (검증 환경: Python 3.14, langchain 1.5, langgraph 1.2)
-- LLM(기본값): Amazon Bedrock `ChatBedrockConverse(model="us.anthropic.claude-sonnet-4-5-20250929-v1:0", region_name="us-east-1")`. 사내 환경으로 옮길 때는 코드 수정 없이 `.env` 의 `LLM_PROVIDER`(`openai` = OpenAI 호환 API)·`LLM_MODEL`·`LLM_ENDPOINT_URL` 로 바꾼다(`src/llm.py` 한 곳에서만 모델을 만든다).
+- LLM(기본값): Amazon Bedrock `ChatBedrockConverse(model="us.anthropic.claude-sonnet-4-5-20250929-v1:0", region_name="us-east-1")`. 사내 환경으로 옮길 때는 코드 수정 없이 `.env` 의 `LLM_PROVIDER`(`openai` = OpenAI 호환 API)·`LLM_MODEL`·`LLM_ENDPOINT_URL` 로 바꾼다(`src/core/llm.py` 한 곳에서만 모델을 만든다).
 - 임베딩(기본값): `BedrockEmbeddings(model_id="amazon.titan-embed-text-v2:0", region_name="us-east-1")` (1024차원). 인자명이 LLM 은 `model`, 임베딩은 `model_id` 로 다르다. `EMBED_PROVIDER`·`EMBED_MODEL` 로 교체 가능하며 모델이 바뀌면 컬렉션 이름이 달라진다.
 - 벡터DB: Chroma, 기본 `persist_directory="./chroma_db"`(프로젝트 루트 기준, `CHROMA_DIR` 로 변경), 컬렉션 `review_knowledge`. 지식 문서 폴더는 기본 `./data`(`KNOWLEDGE_DIR`).
 - 코드 소스(git)는 `GIT_ALLOWED_HOSTS`·`GIT_AUTH_MODE`·`GIT_TOKEN` 으로 github.com 외 사내 git(GitHub Enterprise 등)으로 전환한다. 접속 로그·리뷰 .md 보관은 SERVICE.md 정책 10(`ACCESS_LOG_ENABLED`·`REVIEW_ARCHIVE`).
@@ -23,6 +23,11 @@ src/retriever.py    RAG 파이프라인 (청킹·임베딩·검색)
 src/api.py          FastAPI 진입점 (POST /query)
 src/guards.py       입력·출력 가드레일 (비밀 값 마스킹·프롬프트 인젝션)
 src/tracing.py      trace 수집 (콜백 → trace 리스트)
+src/core/           공통 설정·모델·스키마 (settings.py, llm.py, schemas.py)
+src/code_source/    코드 소스 (diffs.py: diff 파싱·적용, workspace.py: 읽기 전용 작업공간)
+src/chat/           후속 질문 (followup.py, chat_guards.py, review_store.py)
+src/ops/            운영 (access_log.py: 접속 로그·보관, limits.py: 본문 크기·IP별 분당 요청 제한, doctor.py: 설정 점검 `python -m src.ops.doctor`)
+scripts/            운영 실행기 (reindex.bat·reindex.sh·reindex.py: 지식 문서 RAG 최신화, 서버 재시작 불필요)
 data/               사용한 문서와 데이터 (더미면 "교육용 더미 데이터입니다" 명시)
 evaluation/         test_queries.csv, run_eval.py, round1_report.md, round2_report.md
 SERVICE.md  README.md  requirements.txt  .env.example

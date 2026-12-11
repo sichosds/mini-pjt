@@ -73,7 +73,7 @@ export function initChat({ panel, layout, onExpired }) {
   grip.setAttribute("aria-orientation", "vertical");
   grip.setAttribute("aria-label", "채팅 폭 조절");
   grip.tabIndex = 0;
-  grip.title = "끌어서 폭 조절 · 두 번 누르면 처음 폭";
+  grip.title = "끌어서 폭 조절, 두 번 누르면 처음 폭";
   panel.replaceChildren(grip, head, log, banner, form, hint);
 
   // ── 폭 조절 ──
@@ -159,7 +159,7 @@ export function initChat({ panel, layout, onExpired }) {
     m.append(b);
     log.append(m);
     const t0 = performance.now();
-    const tick = () => { label.textContent = `답변을 찾고 있어요 · ${fmtElapsed(performance.now() - t0)}`; };
+    const tick = () => { label.textContent = `답변을 찾고 있어요 (${fmtElapsed(performance.now() - t0)})`; };
     tick();
     clearInterval(tickTimer);
     tickTimer = setInterval(tick, 1000);

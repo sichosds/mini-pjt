@@ -1,6 +1,6 @@
 """설정 점검: 사내 환경으로 바꾼 뒤 한 번 실행해 항목별 OK/FAIL 을 본다.
 
-실행: `python -m src.doctor [--repo <repo_url> --sha <40자리 head_sha>] [--skip-models]`
+실행: `python -m src.ops.doctor [--repo <repo_url> --sha <40자리 head_sha>] [--skip-models]`
 확인 항목: 설정 요약(비밀 값은 가림) · 지식 문서 · LLM 호출 · 도구 호출 지원 · 구조화 출력 지원 · 임베딩 · git 접근 · 로그·보관 폴더.
 사내 모델이 도구 호출·구조화 출력을 지원하지 않으면 이 서비스는 동작하지 않으므로 리뷰를 돌리기 전에 여기서 걸러 낸다.
 """
@@ -14,7 +14,7 @@ from typing import Callable
 
 from pydantic import BaseModel, Field
 
-from src.settings import Settings, get_settings
+from src.core.settings import Settings, get_settings
 
 OK, FAIL, SKIP = "OK  ", "FAIL", "SKIP"
 
@@ -55,7 +55,7 @@ def check_knowledge(s: Settings) -> tuple[bool, str]:
 
 
 def check_llm(s: Settings) -> tuple[bool, str]:
-    from src.llm import get_llm, get_text
+    from src.core.llm import get_llm, get_text
 
     out = get_llm(s).invoke("한 단어로만 답하세요: 안녕")
     text = get_text(out.content).strip()
@@ -65,7 +65,7 @@ def check_llm(s: Settings) -> tuple[bool, str]:
 def check_tools(s: Settings) -> tuple[bool, str]:
     from langchain_core.tools import tool
 
-    from src.llm import get_llm
+    from src.core.llm import get_llm
 
     @tool
     def add(a: int, b: int) -> int:
@@ -80,7 +80,7 @@ def check_tools(s: Settings) -> tuple[bool, str]:
 
 
 def check_structured(s: Settings) -> tuple[bool, str]:
-    from src.llm import get_llm
+    from src.core.llm import get_llm
 
     out = get_llm(s).with_structured_output(_Probe).invoke("17 더하기 25 는 얼마인지 answer 에 숫자로 넣으세요.")
     if not isinstance(out, _Probe):
@@ -89,15 +89,15 @@ def check_structured(s: Settings) -> tuple[bool, str]:
 
 
 def check_embedding(s: Settings) -> tuple[bool, str]:
-    from src.llm import get_embeddings
+    from src.core.llm import get_embeddings
 
     vec = get_embeddings(s).embed_query("연차 신청 결재")
     return len(vec) > 0, f"{len(vec)}차원"
 
 
 def check_git(s: Settings, repo: str, sha: str) -> tuple[bool, str]:
-    from src.schemas import ParsedRequest
-    from src.workspace import WorkspaceError, prepare_workspace
+    from src.core.schemas import ParsedRequest
+    from src.code_source.workspace import WorkspaceError, prepare_workspace
 
     try:
         with prepare_workspace(ParsedRequest(repo_url=repo, head_sha=sha, diff=""), s) as ws:

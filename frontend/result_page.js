@@ -15,7 +15,7 @@ const $ = (id) => document.getElementById(id);
 renderStepper($("stepper"), 2);
 const chat = initChat({
   panel: $("chat"), layout: $("layout"),
-  onExpired: () => { $("sub").textContent += " · 추가 질문 기간이 지났어요."; },
+  onExpired: () => { $("sub").textContent += " 추가 질문 기간이 지났어요."; },
 });
 
 let session = null;
@@ -23,7 +23,12 @@ let controller = null;
 let timer = null;
 let poller = null; // 진행 단계 조회(2초 간격). 요청이 끝나면 멈춘다
 
-const goDiff = () => { location.href = "diff.html"; };
+// 리뷰 요청이 진행되는 동안에만 탭 닫기·새로 고침·주소 이동 때 브라우저의 확인창을 띄운다(요청이 조용히 끊기는 것을 막는다).
+// 앱 안의 이동 버튼과 취소는 자체 확인이 있으므로 먼저 이 경고를 끈 뒤 움직인다.
+const warnLeave = (e) => { e.preventDefault(); e.returnValue = ""; };
+const guardLeave = (on) => window[on ? "addEventListener" : "removeEventListener"]("beforeunload", warnLeave);
+
+const goDiff = () => { guardLeave(false); location.href = "diff.html"; };
 // 리뷰가 있는 화면에서 변경 확인으로 갈 때는 먼저 알려 준다(거기서 새로 요청하면 지금 리뷰가 사라진다)
 const goDiffConfirm = async () => {
   const ok = await confirmDialog({
@@ -33,7 +38,7 @@ const goDiffConfirm = async () => {
   });
   if (ok) goDiff();
 };
-const goStart = async () => { await removeItem("session"); await removeItem("job"); clearReviewId(); location.href = "index.html"; };
+const goStart = async () => { guardLeave(false); await removeItem("session"); await removeItem("job"); clearReviewId(); location.href = "index.html"; };
 const sentPathsOf = () => session.sentPaths || session.entries.map((e) => e.path);
 
 function setHead(title, sub) {
@@ -84,7 +89,7 @@ async function showDone(job) {
   const reviewId = getReviewId();
   const sentPaths = sentPathsOf();
   const sentEntries = session.entries.filter((e) => sentPaths.includes(e.path));
-  setHead("리뷰가 끝났어요", `걸린 시간 ${fmtElapsed(job.elapsedMs || 0)} · 변경 파일 ${sentEntries.length}개를 살펴봤어요.`);
+  setHead("리뷰가 끝났어요", `걸린 시간 ${fmtElapsed(job.elapsedMs || 0)}, 변경 파일 ${sentEntries.length}개를 살펴봤어요.`);
   $("sev").innerHTML = overviewBadgesHtml(reviewOverview(job.answer));
   const checks = loadChecks(reviewId);
   const citeCtx = { diffIndex: indexDiff(selectDiff(session.diffText, session.sentPaths)), contexts: job.contexts || [] };
@@ -205,6 +210,7 @@ function startPolling(requestId, { list, note, live, queue }) {
 async function run() {
   const t0 = performance.now();
   controller = new AbortController();
+  guardLeave(true);
   await setItem("job", { status: "running", startedAt: Date.now() });
   const requestId = newRequestId();
   clearReviewId();
@@ -217,7 +223,7 @@ async function run() {
     setReviewId(requestId); // 서버가 후속 질문용으로 보관하는 리뷰의 키
     await showDone(job);
     const ov = reviewOverview(job.answer);
-    announceDone("리뷰가 끝났어요", ov.format === "v2" ? `${ov.verdict === "approve" ? "승인" : ov.verdict === "request" ? "변경 요청" : "결과"} · 치명적 ${ov.counts.critical} · 개선사항 ${ov.counts.improve}` : "결과를 확인해 주세요.");
+    announceDone("리뷰가 끝났어요", ov.format === "v2" ? `${ov.verdict === "approve" ? "승인" : ov.verdict === "request" ? "변경 요청" : "결과"}, 치명적 ${ov.counts.critical}, 개선사항 ${ov.counts.improve}` : "결과를 확인해 주세요.");
   } catch (e) {
     clearInterval(timer);
     stopPolling();
@@ -228,6 +234,7 @@ async function run() {
       ? { figure: "✋", title: "요청을 취소했어요", description: "다시 요청하거나 변경 내용을 다시 확인할 수 있어요." }
       : { figure: "⚠️", title: "다시 시도해 주세요", description: (e && e.message ? e.message : String(e)) + "\n서버가 켜져 있는지 확인해 주세요." });
   } finally {
+    guardLeave(false);
     controller = null;
   }
 }

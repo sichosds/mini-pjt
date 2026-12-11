@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import mimetypes
 import re
@@ -17,19 +18,20 @@ from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Callable
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from src.access_log import (
+from src.ops.access_log import (
     Identity, archive_followup, archive_review, client_identity, log_event, summarize_answer,
 )
+from src.ops.limits import BodyLimitMiddleware, RateLimiter, limit_body
 from src.agent import run_review
-from src.diffs import parse_question
-from src.llm import describe_models
-from src.followup import run_followup
-from src.review_store import ReviewStore
-from src.schemas import FollowupRequest, QueryRequest
-from src.settings import FRONTEND_DIR, get_settings
+from src.code_source.diffs import parse_question
+from src.core.llm import describe_models
+from src.chat.followup import run_followup
+from src.chat.review_store import ReviewStore
+from src.core.schemas import FollowupRequest, QueryRequest
+from src.core.settings import FRONTEND_DIR, get_settings
 from src.tracing import ProgressStore, ProgressTracker
 
 _retriever: Any = None
@@ -38,6 +40,7 @@ _REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
 _retriever_lock = threading.Lock()
 _reviews: ReviewStore | None = None  # 후속 질문용 리뷰 보관소(처음 쓸 때 설정으로 만든다)
 _reviews_lock = threading.Lock()
+_limiter = RateLimiter()  # 접속 IP 별 분당 요청 수(리뷰·후속 질문)
 
 
 def _shared_retriever() -> Any:
@@ -111,6 +114,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="코드 리뷰·변경 영향평가 Agent", lifespan=lifespan)
+app.add_middleware(BodyLimitMiddleware, limit=lambda: get_settings().max_request_bytes)  # 본문 상한(기본 10MB) 초과는 413
 
 _VISIT_PATHS = ("/", "/index.html")  # 첫 화면 접속만 기록한다(정적 파일·API 호출은 제외)
 
@@ -172,9 +176,24 @@ async def _stream(
     yield payload.encode("utf-8")
 
 
+def _rate_limited(request: Request, bucket: str, limit: int) -> Response | None:
+    """접속 IP 의 분당 요청 수가 한도를 넘으면 429 응답을, 아니면 None 을 돌려준다. 한도를 넘은 요청은 모델을 부르지 않는다."""
+    s = get_settings()
+    ident = client_identity(request, s)
+    wait = _limiter.hit(bucket, ident.ip, limit)
+    if not wait:
+        return None
+    log_event("rate_limited", ident, s, path=request.url.path, retry_after_sec=wait)
+    data, _ = limit_body(request.url.path, f"요청이 너무 잦습니다. 약 {wait}초 뒤에 다시 시도해 주세요(접속 IP 당 분당 {limit}건).", 429, reason="limit")
+    return Response(content=data, status_code=429, media_type="application/json; charset=utf-8", headers={"Retry-After": str(wait), "Cache-Control": "no-store"})
+
+
 @app.post("/query")
-async def query(body: QueryRequest, request: Request) -> StreamingResponse:
+async def query(body: QueryRequest, request: Request) -> Response:
     """diff 리뷰 요청. 본문은 `{"question": "메타 헤더 + 빈 줄 + diff"}` 한 필드만 쓴다."""
+    limited = _rate_limited(request, "query", get_settings().rate_limit_query_per_min)
+    if limited is not None:
+        return limited
     rid = request.headers.get("x-request-id", "")
     # X-Request-Id 가 올바른 형식이면 진행 상황을 기록한다. 없거나 틀리면 지금처럼 기록 없이 동작한다.
     progress = _progress.create(rid, [get_settings().github_read_token]) if _REQUEST_ID.match(rid) else None
@@ -229,8 +248,11 @@ def _followup_sync(rid: str, snap: dict[str, Any], question: str, cancel: thread
 
 
 @app.post("/followup", response_model=None)
-async def followup(body: FollowupRequest, request: Request) -> StreamingResponse | JSONResponse:
+async def followup(body: FollowupRequest, request: Request) -> Response:
     """리뷰 결과에 이어지는 후속 질문(규약 밖 보조 엔드포인트). 본문은 `{"review_id","question"}`."""
+    limited = _rate_limited(request, "followup", get_settings().rate_limit_followup_per_min)
+    if limited is not None:
+        return limited
     rid = body.review_id
     store = _review_store()
     status, snap = store.begin(rid) if _REQUEST_ID.match(rid) else ("missing", None)
@@ -276,6 +298,60 @@ async def progress(request_id: str) -> JSONResponse:
 async def health() -> dict[str, str]:
     """살아 있는지 확인한다."""
     return {"status": "ok"}
+
+
+def _is_local_request(request: Request) -> bool:
+    """서버와 같은 PC(루프백)에서 온 요청인지 본다. 프록시를 거친 흔적(X-Forwarded-For·Forwarded)이 있으면 아니다."""
+    host = request.client.host if request.client else ""
+    via_proxy = bool(request.headers.get("x-forwarded-for") or request.headers.get("forwarded"))
+    return host in ("127.0.0.1", "::1", "localhost") and not via_proxy
+
+
+def _admin_key_ok(request: Request) -> bool:
+    """`ADMIN_KEY` 가 설정돼 있으면 `X-Admin-Key` 헤더가 같아야 한다(타이밍 공격을 피하려 상수 시간 비교). 설정이 없으면 통과."""
+    key = get_settings().admin_key
+    return not key or hmac.compare_digest(request.headers.get("x-admin-key", "").encode("utf-8"), key.encode("utf-8"))
+
+
+def _reindex_sync() -> dict[str, Any]:
+    """지식 폴더를 벡터DB 에 맞추고(바뀐 조각만 임베딩) 검색기를 새로 만들어 바꿔 끼운다.
+
+    진행 중인 리뷰는 예전 검색기를 끝까지 쓰고, 이후 요청부터 새 검색기를 쓴다. 컬렉션을 지우지 않으므로 중간에 깨지지 않는다.
+    """
+    global _retriever
+    from src.retriever import get_retriever, knowledge_report, sync_knowledge
+
+    t0 = time.monotonic()
+    s = get_settings()
+    result = sync_knowledge(settings=s)
+    fresh = get_retriever(settings=s)  # BM25 를 새 문서로 다시 만들고 벡터 저장소에 연결한다
+    with _retriever_lock:
+        _retriever = fresh
+    report = knowledge_report()
+    return {"ok": True, **result, "files": report["files"], "skipped_files": report["skipped_files"], "empty_files": report["empty_files"],
+            "renumbered_titles": report["renumbered_titles"], "seconds": round(time.monotonic() - t0, 1)}
+
+
+_reindex_lock = threading.Lock()
+
+
+@app.post("/admin/reindex")
+async def admin_reindex(request: Request) -> JSONResponse:
+    """지식 문서(RAG)를 다시 읽어 반영한다. 규약 밖 관리용이며 서버와 같은 PC 에서 온 요청만 받는다.
+
+    언제 쓰나: 위키 `.md` 를 고친 뒤. 서버를 재시작하지 않아도 되고, 바뀐 조각만 임베딩한다(비용·시간 절약).
+    """
+    if not _is_local_request(request) or not _admin_key_ok(request):
+        return JSONResponse({"ok": False, "error": "서버와 같은 PC 에서, 관리 키(설정 시)와 함께 호출해야 합니다"}, status_code=403)
+    if not _reindex_lock.acquire(blocking=False):
+        return JSONResponse({"ok": False, "error": "이미 지식 문서를 갱신하는 중입니다"}, status_code=409)
+    try:
+        result = await asyncio.to_thread(_reindex_sync)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except Exception as e:  # noqa: BLE001 - 실패해도 서버와 기존 검색기는 그대로 둔다
+        return JSONResponse({"ok": False, "error": f"갱신하지 못했습니다({type(e).__name__}). 기존 검색은 그대로 동작합니다"}, status_code=500)
+    finally:
+        _reindex_lock.release()
 
 
 if FRONTEND_DIR.is_dir():

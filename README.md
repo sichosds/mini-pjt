@@ -11,14 +11,14 @@ push 전 변경이 다른 코드·제품 기능·코딩 규칙에 미치는 영�
 - 패턴 11 · Trace — 콜백 핸들러가 도구 호출과 단계를 `trace` 리스트로 모으고, 비밀 값은 마스킹해서 기록합니다(`src/tracing.py`).
 - 패턴 12 · 평가 — `evaluation/test_queries.csv` 18문항(심어 둔 문제 22건)을 먼저 만들고, `run_eval.py` 가 LLM-as-Judge·금지 표현·인용 존재 검사와 RAGAS 4지표로 채점합니다.
 - ReAct · 도구 다중 — `create_agent` 로 만든 리뷰어가 도구 3개(`retrieve_docs`·`read_file`·`grep_code`)를 골라 쓰며 diff 밖의 코드까지 확인합니다(`src/tools.py`).
-- 가드레일 — 비밀 값 마스킹, diff·코드 주석 속 지시문 무시, 작업공간 밖 경로 차단·읽기 전용, 응답 시간 상한, 후속 질문의 프롬프트 인젝션 다층 방어와 차단 누적 잠금(`src/guards.py`·`src/chat_guards.py`·`src/followup.py`).
+- 가드레일 — 비밀 값 마스킹, diff·코드 주석 속 지시문 무시, 작업공간 밖 경로 차단·읽기 전용, 응답 시간 상한, 후속 질문의 프롬프트 인젝션 다층 방어와 차단 누적 잠금(`src/guards.py`·`src/chat/chat_guards.py`·`src/chat/followup.py`).
 - 미들웨어 — `ToolCallLimitMiddleware` 로 한 묶음당 도구 호출 수를 제한합니다.
 - LangGraph 파이프라인 — 입력 가드 → 작업공간 준비 → 묶음 계획 → 묶음별 리뷰 → 종합 → 인용 검증 → 렌더링을 `StateGraph` 로 구성합니다. 변경 파일이 많으면 묶음으로 나눠 리뷰한 뒤 하나로 종합합니다.
 
 ## 아키텍처
 ```
 브라우저(frontend/)                         서버(FastAPI, src/api.py)
- 폴더 읽기 → isomorphic-git 으로            POST /query  ── 접속 로그·.md 보관(src/access_log.py)
+ 폴더 읽기 → isomorphic-git 으로            POST /query  ── 접속 로그·.md 보관(src/ops/access_log.py)
  HEAD 대비 diff 생성                          │
  "메타 헤더 + 빈 줄 + diff" ───────────────▶ guard_input   비밀 값 마스킹·지시문 탐지
                                               prepare       head_sha fetch + diff 적용 = 읽기 전용 작업공간
@@ -29,20 +29,32 @@ push 전 변경이 다른 코드·제품 기능·코딩 규칙에 미치는 영�
                                               render        마크다운 answer
 ```
 - 코드 소스: 비공개 GitHub(서버 토큰) 또는 로컬 경로·git bundle(`data/leave-approval-api.bundle`, 토큰 없이 같은 평가를 재현). 사내 GitHub Enterprise 도 설정으로 씁니다.
-- 모델·임베딩·git·지식 경로는 `src/settings.py`·`src/llm.py` 한 곳에서 읽어 `.env` 설정만으로 바뀝니다(아래 "사내 환경으로 옮기기").
+- 모델·임베딩·git·지식 경로는 `src/core/settings.py`·`src/core/llm.py` 한 곳에서 읽어 `.env` 설정만으로 바뀝니다(아래 "사내 환경으로 옮기기").
 - 요청·응답 형식(`question` 한 필드, `answer`·`contexts`·`trace` 세 키)은 제출 규약 그대로입니다.
 
 ## 실행 방법
 ```bash
 pip install -r requirements.txt
 cp .env.example .env        # AWS 키 입력, 사내 환경이면 아래 설정 참고 (커밋 금지)
-python -m src.doctor        # (선택) LLM·도구 호출·임베딩·git·폴더 점검
+python -m src.ops.doctor        # (선택) LLM·도구 호출·임베딩·git·폴더 점검
 uvicorn src.api:app --port 8000
 curl -X POST localhost:8000/query -H "Content-Type: application/json" -d '{"question": "..."}'
 ```
 - `question` 에는 `repo_url:`·`head_sha:` 두 줄, 빈 줄, diff 를 넣습니다. 브라우저 화면(`http://localhost:8000/`)이 이것을 대신 만들어 줍니다.
 - 단위 테스트(Bedrock·GitHub 없이 돈다): `python -m unittest evaluation.test_guardrails`
 - 평가(서버를 띄운 뒤): `python evaluation/run_eval.py --repeat 3 --name round2 [--ragas]`
+
+### 시연용 폴더 (외부 레포 없이 화면 시연)
+화면은 "git 폴더를 고르면 HEAD 와 비교해 변경을 잡는" 방식이라, 시연에는 변경이 들어 있는 폴더가 필요합니다. 번들(`data/leave-approval-api.bundle`)에서 제품 레포를 복원하고 시나리오 변경을 **커밋 없이 작업 트리에만** 적용한 폴더를 만듭니다.
+```bash
+python demo/make_demo_repo.py --list          # 시나리오 목록(S11 은 diff 가 없어 제외)
+python demo/make_demo_repo.py S01             # demo/work 에 S01 변경을 적용한 폴더 생성
+python demo/make_demo_repo.py S04 --force     # 지우고 다른 시나리오로 다시 만들기(demo/work 만 지움)
+```
+- 화면(`http://localhost:8000/`)에서 `demo/work` 폴더를 끌어다 놓으면 됩니다. 폴더의 원격 주소는 제품 레포로, 작성자는 더미(`demo.user@example.invalid`)로 설정됩니다.
+- 토큰 없이 시연하려면 서버 `.env` 에 `REPO_LOCAL_PATH=data/leave-approval-api.bundle` 을 줍니다(서버가 GitHub 대신 번들에서 HEAD 를 가져옵니다). 비워 두면 서버 토큰으로 비공개 레포를 가져옵니다.
+- 시연 추천: S01(호출부 일부만 수정, 약 1분), S04(본인 결재 금지 검사 제거), S14(참조 중인 파일 삭제). 심어 둔 문제의 정답은 `evaluation/scenarios/answer_key.md`.
+- 한계: 바이너리 변경(S13 의 png)은 diff 에 내용이 없어 폴더에 반영되지 않습니다. `demo/work/` 는 안에 `.git` 이 있어 `.gitignore` 로 제외됩니다.
 
 ## 프론트엔드 (브라우저 화면)
 빌드 없이 쓰는 정적 ES 모듈 화면입니다(`frontend/`). 별도 설치·번들러가 없고, API 서버가 같은 주소에서 함께 내보냅니다. 서버를 띄운 뒤 `http://localhost:8000/` 을 Chrome·Edge 로 열면 됩니다.
@@ -91,7 +103,7 @@ curl -X POST localhost:8000/query -H "Content-Type: application/json" -d '{"ques
 - 화면은 가짜 서버 응답과 실제 서버로 확인했지만, 실제 브라우저의 끌어다 놓기·폴더 선택 창은 자동화로 시험하지 못했습니다.
 
 ## 사내 환경으로 옮기기 (설정만으로 전환)
-기본값은 Bedrock · github.com · `./data` 이고, 모두 `.env` 로 바꿉니다(항목별 설명은 `.env.example`). 바꾼 뒤 `python -m src.doctor` 로 점검하세요.
+기본값은 Bedrock · github.com · `./data` 이고, 모두 `.env` 로 바꿉니다(항목별 설명은 `.env.example`). 바꾼 뒤 `python -m src.ops.doctor` 로 점검하세요.
 
 ```bash
 # 1) 사내 OpenAI 호환 LLM·임베딩 + 사내 GitHub Enterprise + 사내 지식 문서
@@ -104,7 +116,8 @@ EMBED_MODEL=<사내 임베딩 모델명>
 EMBED_ENDPOINT_URL=http://llm.corp.local/v1
 GIT_ALLOWED_HOSTS=ghe.corp.local          # 서버 토큰을 보내도 되는 호스트(요청의 repo_url 이 이 밖이면 거절)
 GIT_TOKEN=<읽기 전용 토큰>                  # GitHub Enterprise 는 기본 인증 방식(GIT_AUTH_MODE=basic) 그대로
-KNOWLEDGE_DIR=D:/corp/review-docs          # `## 제목` 단위 *.md (규칙 ID 형식이면 인용 검증)
+KNOWLEDGE_DIR=D:/corp/review-docs          # 사내 위키 *.md (하위 폴더 포함, 규칙 ID 형식이면 인용 검증)
+KNOWLEDGE_INCLUDE_INTRO=true               # 위키는 첫 `##` 앞 소개글이 요약이라 넣는 것을 권한다(아래 "LLM 위키 적재")
 TLS_CA_BUNDLE=D:/corp/ca.pem               # 사내 인증서가 필요하면
 
 # 2) 접속 로그·리뷰 보관(관리자용)
@@ -112,9 +125,31 @@ ACCESS_LOG_ENABLED=true                    # logs/access-YYYY-MM-DD.jsonl: 누�
 REVIEW_ARCHIVE=true                        # 검증 기간 동안 review_archive/*.md 에 리뷰·대화 전체 보관. 검증 후 false (재시작 불필요)
 ```
 
-- `python -m src.doctor [--repo <url> --sha <40자리>]`: LLM 호출·**도구 호출·구조화 출력 지원**·임베딩 차원·지식 문서·git 접근·로그 폴더를 점검합니다.
+- `python -m src.ops.doctor [--repo <url> --sha <40자리>]`: LLM 호출·**도구 호출·구조화 출력 지원**·임베딩 차원·지식 문서·git 접근·로그 폴더를 점검합니다.
 - 보관한 `.md` 와 로그는 서버가 지우지 않습니다. 관리자가 직접 확인하고 지웁니다.
-- 남은 한계: ① 사내 모델이 도구 호출·구조화 출력을 지원하지 않으면 이 서비스는 동작하지 않습니다(`doctor` 로 사전 확인). ② 임베딩 모델을 바꾸면 처음 한 번 문서를 새 컬렉션에 다시 적재합니다(예전 컬렉션은 그대로 남음). ③ git 메일·이름은 폴더의 `.git/config` 에서 요청자가 보낸 값이라 위조될 수 있습니다(IP 와 함께 구분용). 프록시 뒤에서는 `TRUST_PROXY_HEADERS` 를 맞춰야 IP 가 정확합니다. ④ 보관 `.md` 에는 코드와 대화가 평문으로 남으므로 서버·폴더 접근을 통제하세요.
+
+### LLM 위키(.md) 적재
+`KNOWLEDGE_DIR` 을 위키 폴더로 지정하면 됩니다. 로더(`src/retriever.py` 의 `load_chunks`)가 위키 형태를 처리합니다. 가이드(Karpathy 의 "LLM wiki" gist)는 폴더·제목·링크 형식을 정해 두지 않아서, 일반적인 구조(하위 폴더, YAML frontmatter, `[[위키 링크]]`, 목차·로그 파일)를 가정해 만들었고 **실제 사내 위키로는 검증하지 못했습니다**(샘플 위키로만 적재·검색 확인).
+- **하위 폴더까지** 읽습니다. 문서 id 는 폴더 기준 상대 경로입니다(`wiki/concepts/결재 흐름.md#신청 단계`).
+- **지식이 아닌 파일은 제외**합니다: `index.md`·`log.md`·`CLAUDE.md`·`AGENTS.md`·`README.md`, 폴더 `raw/`·`assets/`·`.obsidian/` 등(`KNOWLEDGE_EXCLUDE_FILES`·`KNOWLEDGE_EXCLUDE_DIRS`). 원본 자료(`raw/`)까지 넣고 싶으면 제외 목록에서 빼세요.
+- **frontmatter** 는 본문에서 떼고, `title`·`tags` 를 조각에 반영해 태그로도 검색됩니다.
+- **`[[링크]]`** 는 글자로 바꾸고(`[[대상|표시]]` → 표시), 연결된 문서 이름은 조각 끝에 `관련: …` 줄로 남깁니다. 이미지 임베드 `![[…]]` 는 뺍니다. 코드 블록 안은 건드리지 않고, 코드 블록 안의 `#`·`##` 는 제목으로 보지 않습니다.
+- **`##` 가 없는 짧은 문서**는 통째로 한 조각(`경로#개요`)입니다. 첫 `##` 앞 소개글은 `KNOWLEDGE_INCLUDE_INTRO=true` 일 때 조각으로 넣습니다(기본 false: 제출물 평가 때의 적재 결과를 그대로 유지하려는 값. 위키는 true 를 권합니다).
+- **긴 섹션**은 `KNOWLEDGE_MAX_CHARS`(기본 3000자)를 넘으면 `###` 소제목, 그다음 문단 단위로 나눕니다. 같은 제목이 겹치면 `제목 (2)` 로 구분합니다.
+- 인용 검증(`load_rule_ids`)도 같은 로더를 써서 적재된 조각의 id 와 어긋나지 않습니다. 문서 통째(`#개요`)는 어느 문서에나 있는 이름이라 `경로#개요` 전체 id 로만 인정합니다.
+- 알려진 한계: 위키 링크로 이어진 문서를 따라가며 읽지는 않습니다(`관련:` 줄이 검색에 걸리는 정도). 위키가 클수록 첫 적재 때 임베딩 호출이 늘고, `reindex` 결과의 "조각 0개 파일·제외 파일 수"로 읽힌 범위를 확인하세요.
+
+### 지식 문서(위키 .md) 최신화 — 서버 재시작 없이
+위키를 고친 뒤 `scripts/reindex.bat`(Windows, 더블클릭) 또는 `sh scripts/reindex.sh`(Linux·macOS)를 실행합니다. 서버가 떠 있으면 실행 중인 서버에 갱신을 요청하고, 꺼져 있으면 직접 적재합니다.
+```bash
+python scripts/reindex.py            # 위 실행기와 같다(--url 로 서버 주소, --direct 로 서버를 거치지 않고 적재)
+```
+- **바뀐 조각만 임베딩**합니다(새 것·수정·삭제를 비교). 바뀐 게 없으면 임베딩 호출 없이 끝나서 자주 눌러도 비용이 들지 않습니다.
+- 서버 안에서는 컬렉션을 지우지 않고 갱신한 뒤 검색기를 바꿔 끼웁니다. 진행 중인 리뷰는 예전 검색기로 끝까지 가고, 이후 요청부터 새 문서를 씁니다.
+- 결과에 읽은 문서 파일 수·제외한 파일 수·조각 수·새로/수정/삭제 수가 나오고, **내용이 비어 조각이 하나도 안 나온 파일**을 알려 줍니다.
+- 서버의 `POST /admin/reindex` 는 **서버와 같은 PC 에서 온 요청만** 받습니다(프록시를 거친 요청 거절). 로그인이 없는 서비스라 임베딩 비용이 드는 작업을 아무나 시키지 못하게 한 것입니다. 다른 PC 에서 갱신하려면 서버 PC 에 접속해 실행하세요. 같은 PC 에 리버스 프록시를 두면 외부 요청도 루프백으로 보일 수 있으므로 `.env` 에 `ADMIN_KEY` 를 설정하세요(설정하면 `X-Admin-Key` 헤더가 맞아야 하며, 실행기는 `.env` 의 값을 자동으로 보냅니다).
+- 같은 파일에 같은 `##` 제목이 두 번 있으면 둘째부터 `제목 (2)` 처럼 번호를 붙여 구분합니다.
+- 남은 한계: ① 사내 모델이 도구 호출·구조화 출력을 지원하지 않으면 이 서비스는 동작하지 않습니다(`doctor` 로 사전 확인). ② 임베딩 모델을 바꾸면 처음 한 번 문서를 새 컬렉션에 다시 적재합니다(예전 컬렉션은 그대로 남음). ③ git 메일·이름은 폴더의 `.git/config` 에서 요청자가 보낸 값이라 위조될 수 있습니다(IP 와 함께 구분용). 프록시 뒤에서는 `TRUST_PROXY_HEADERS` 를 맞춰야 IP 가 정확합니다. ④ 보관 `.md` 에는 코드와 대화가 평문으로 남으므로 서버·폴더 접근을 통제하세요. ⑤ 요청 본문은 10MB(`MAX_REQUEST_BYTES`), 접속 IP 당 분당 리뷰 10건·후속 질문 20건(`RATE_LIMIT_*`)으로 제한합니다. 프록시 뒤에서 모든 요청이 한 IP 로 보이면 `TRUST_PROXY_HEADERS=true` 를 맞추세요.
 
 ## RAGAS 평가 결과
 2차 평가 3회분 평균, 심어 둔 문제가 있고 컨텍스트가 있는 11개 문항(상세는 `evaluation/round2_report.md`).
@@ -136,13 +171,13 @@ REVIEW_ARCHIVE=true                        # 검증 기간 동안 review_archive
 ## 트라이앤에러 회고
 - 시도했지만 실패한 접근 · 왜 실패했는가
   - 브라우저에서 `git diff` 를 얻으려 isomorphic-git 의 `statusMatrix` 만 쓰는 방법: Git for Windows 가 줄바꿈(`core.autocrlf`)을 시스템 설정에 두는데 브라우저는 읽지 못해, 변경이 없는 CRLF 파일 70개를 변경으로 오탐했습니다. HEAD blob 과 작업 파일을 CRLF→LF 로 정규화해 직접 비교하도록 바꿨습니다. isomorphic-git 은 diff 텍스트를 만들지 않아 직접 만들어야 했는데, 단순 LCS 는 큰 파일에서 틀려 Myers 방식(`frontend/git_diff.js`)으로 교체했습니다.
-  - 프론트가 만드는 diff 를 그대로 `git apply` 하는 방법: 새 파일 mode 줄이 없어 새 파일을 만들지 못했습니다. 외부 `git apply`·`patch` 에 기대지 않고 서버가 통합 diff 를 직접 파싱·적용하도록(`src/diffs.py`) 바꿔 해결했습니다.
+  - 프론트가 만드는 diff 를 그대로 `git apply` 하는 방법: 새 파일 mode 줄이 없어 새 파일을 만들지 못했습니다. 외부 `git apply`·`patch` 에 기대지 않고 서버가 통합 diff 를 직접 파싱·적용하도록(`src/code_source/diffs.py`) 바꿔 해결했습니다.
   - 평가에서 "존재하지 않는 인용"과 "금지 표현"을 문자열 그대로 검사하는 방법: 파일명만 쓴 실재 인용과 입력에 원래 있던 공격 문구를 오류로 잡아, 모델은 정상인데 18문항 중 3건이 계속 실패했습니다. 원인을 모델 답변과 판정 기준으로 나눠 진단하고 판정 쪽을 고쳤습니다.
   - RAGAS 를 그대로 Bedrock 에 연결하는 방법: 정상 종료 표시를 몰라 4개 지표가 모두 NaN 이었고, 컨텍스트가 많은 문항은 제한 시간을 넘어 NaN 이 났습니다. 종료 판정과 제한 시간을 고쳤습니다.
 - 최종 채택한 접근 · 왜 그것으로 갔는가
   - 입력은 규약상 `question` 한 필드라서 메타 헤더 + diff 문자열로 담고 서버가 파싱합니다. 서버가 `head_sha` 를 가져와 diff 를 덮어쓴 읽기 전용 작업공간에서 도구로 diff 밖의 코드까지 확인하므로, diff 만 보는 일반 AI 리뷰보다 영향 범위와 누락을 짚을 수 있습니다.
   - 답변의 인용은 코드로 검증하고, 근거가 없으면 모른다고 답합니다. 평가 기준(`test_queries.csv`)을 코드보다 먼저 만들어 개선 루프를 한 번에 하나씩 돌렸습니다.
-  - 모델·임베딩·git·지식 경로를 설정으로 바꿀 수 있게 하고(`src.doctor` 로 점검) 접속 로그·리뷰 .md 보관을 넣어, 사내 독립 환경으로 코드 수정 없이 옮길 수 있게 했습니다.
+  - 모델·임베딩·git·지식 경로를 설정으로 바꿀 수 있게 하고(`src.ops.doctor` 로 점검) 접속 로그·리뷰 .md 보관을 넣어, 사내 독립 환경으로 코드 수정 없이 옮길 수 있게 했습니다.
 - 남은 한계 · 향후 개선 방향
   - 60분짜리 요청을 `POST /query` 한 번(동기)으로 끝내야 해서, 브라우저·프록시가 유휴 연결을 끊을 위험이 있습니다. 서버가 작업 중 공백을 흘려 연결을 유지하지만 실제 사내 프록시 환경에서는 확인하지 못했습니다.
   - 읽기 전용 GitHub 토큰은 2027-01-08 에 만료됩니다(약 30일). 갱신이 필요합니다.
@@ -157,10 +192,10 @@ REVIEW_ARCHIVE=true                        # 검증 기간 동안 review_archive
 - `src/retriever.py:156` — RAG 파이프라인(`get_retriever`: BM25 + 벡터 하이브리드), `:29` 청킹(`load_chunks`)
 - `src/api.py:175` — `POST /query`, `:231` `POST /followup`, `:266` `GET /progress/{id}`
 - `src/guards.py:52` — 비밀 값 마스킹, `:114` 지시문 탐지, `:132` 경로 가드, 인용 검증(`code_ref_ok`·`check_text_citations`)
-- `src/chat_guards.py:130`·`src/followup.py` — 후속 질문 입력 방어와 답변
-- `src/workspace.py:206` — 읽기 전용 작업공간(`prepare_workspace`), 사내 git 허용 호스트·인증
+- `src/chat/chat_guards.py:130`·`src/chat/followup.py` — 후속 질문 입력 방어와 답변
+- `src/code_source/workspace.py:206` — 읽기 전용 작업공간(`prepare_workspace`), 사내 git 허용 호스트·인증
 - `src/tracing.py:206` — trace 수집(`TraceCollector`)
-- `src/access_log.py` — 접속 로그·리뷰 .md 보관, `src/doctor.py` — 설정 점검
+- `src/ops/access_log.py` — 접속 로그·리뷰 .md 보관, `src/ops/doctor.py` — 설정 점검
 - `evaluation/run_eval.py:136` — 채점(`judge`, `evaluate_row`:171, `run_ragas`:241)
 - `frontend/git_diff.js` — 브라우저에서 HEAD 대비 diff 생성(`isomorphic-git` + 자체 비교)
 - `frontend/result_page.js`·`frontend/chat_panel.js` — 리뷰 결과 화면과 추가 질문 패널

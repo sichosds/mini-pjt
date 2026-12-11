@@ -242,9 +242,9 @@ export function splitTags(md) {
 }
 
 export const GROUPS = [
-  { key: "critical", title: "치명적", color: "red", desc: "버그 · 보안 문제 · breaking change" },
-  { key: "improve", title: "개선사항", color: "elephant", desc: "코드 품질 · 성능 향상 제안" },
-  { key: "minor", title: "사소한 사항", color: "elephant", desc: "포맷팅 · 경미한 스타일 문제" },
+  { key: "critical", title: "치명적", color: "red", desc: "버그, 보안 문제, breaking change" },
+  { key: "improve", title: "개선사항", color: "elephant", desc: "코드 품질, 성능 향상 제안" },
+  { key: "minor", title: "사소한 사항", color: "elephant", desc: "포맷팅, 경미한 스타일 문제" },
 ];
 const STATUS_LABEL = { added: ["추가", "elephant"], modified: ["수정", "elephant"], deleted: ["삭제", "red"] };
 export const VERDICT = { approve: { label: "승인", color: "green" }, request: { label: "변경 요청", color: "red" } };
@@ -302,10 +302,10 @@ function findingEl(raw, ctx = {}, opts = {}) {
   // 머리 줄: 제목(왼쪽) + 처리 버튼(오른쪽), 그 아래 메타 줄(등급 배지 · 관점 · 유형)
   const head = el("div", { class: "finding__head" },
     el("div", { class: "finding__title" + (s.bold ? "" : " finding__title--plain"), html: inlineHtml(s.title) }));
-  const meta = [t.persp, t.type].filter(Boolean).join(" · ");
+  const metaParts = [t.persp, t.type].filter(Boolean);
   const tags = el("div", { class: "finding__tags" },
     opts.sev ? el("span", { class: `badge badge--small badge--weak badge--${opts.sev.color}` }, opts.sev.title) : null,
-    meta ? el("span", { class: "finding__meta" }, meta) : null);
+    metaParts.length ? el("span", { class: "finding__meta" }, ...metaParts.map((x) => el("span", {}, x))) : null);
   if (ctx.checks) {
     // 처리 상태 버튼: 누르면 메뉴가 열려 고쳤어요 / 문제 아니에요(오탐) / 나중에 볼게요 중 하나를 고른다.
     const btn = el("button", { type: "button", class: "btn btn--small btn--weak finding__state", "aria-haspopup": "menu", "aria-expanded": "false" });
@@ -349,6 +349,29 @@ function findingEl(raw, ctx = {}, opts = {}) {
   return f;
 }
 
+/** 선택 표시(알약·밑줄)를 대상 버튼 위치로 옮긴다. 폭은 애니메이션하지 않고 transform 의 translateX·scaleX 로만 움직인다.
+ *  움직임이 끝나면 늘어난 모양이 남지 않도록 실제 폭·위치로 되돌려 놓는다(그때는 전환 없이 즉시). animate=false 면 바로 놓는다. */
+function slideTo(node, target, animate) {
+  const x = target.offsetLeft, w = target.offsetWidth;
+  const settle = () => {
+    node.style.transition = "none";
+    node.style.width = w + "px";
+    node.style.transform = `translateX(${x}px)`;
+    node.getBoundingClientRect(); // 전환 없이 반영되도록 한 번 읽어 확정한다
+    node.style.transition = "";
+    node._w = w;
+  };
+  if (node._settle) node.removeEventListener("transitionend", node._settle);
+  node._settle = null;
+  if (!animate || !node._w || node.style.opacity !== "1") settle();
+  else {
+    node.style.transform = `translateX(${x}px) scaleX(${w / node._w})`;
+    node._settle = settle;
+    node.addEventListener("transitionend", settle, { once: true });
+  }
+  node.style.opacity = "1";
+}
+
 /** 분할 선택(size small, alignment fluid): role=radiogroup/radio, 흰 썸이 선택 항목으로 미끄러진다. */
 export function segmented(items, label, onChange) {
   const root = el("div", { class: "seg", role: "radiogroup", "aria-label": label });
@@ -359,16 +382,14 @@ export function segmented(items, label, onChange) {
     root.append(b);
     return b;
   });
-  const place = () => {
+  const place = (animate) => {
     const b = btns.find((x) => x.getAttribute("aria-checked") === "true");
     if (!b || !b.offsetWidth) return;
-    thumb.style.width = b.offsetWidth + "px";
-    thumb.style.transform = `translateX(${b.offsetLeft}px)`;
-    thumb.style.opacity = "1";
+    slideTo(thumb, b, animate === true);
   };
   const select = (i, focus) => {
     btns.forEach((b, j) => { b.setAttribute("aria-checked", String(i === j)); b.tabIndex = i === j ? 0 : -1; });
-    place();
+    place(true);
     if (focus) btns[i].focus();
     onChange(items[i].value);
   };
@@ -379,8 +400,8 @@ export function segmented(items, label, onChange) {
       if (next != null) { e.preventDefault(); select(next, true); }
     });
   });
-  if (typeof ResizeObserver === "function") new ResizeObserver(place).observe(root);
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(place);
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => place()).observe(root);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => place());
   return root;
 }
 
@@ -394,16 +415,14 @@ export function tabs(items, label, onChange) {
     root.append(b);
     return b;
   });
-  const place = () => {
+  const place = (animate) => {
     const b = btns.find((x) => x.getAttribute("aria-selected") === "true");
     if (!b || !b.offsetWidth) return;
-    bar.style.width = b.offsetWidth + "px";
-    bar.style.transform = `translateX(${b.offsetLeft}px)`;
-    bar.style.opacity = "1";
+    slideTo(bar, b, animate === true);
   };
   const select = (i, focus) => {
     btns.forEach((b, j) => { b.setAttribute("aria-selected", String(i === j)); b.tabIndex = i === j ? 0 : -1; });
-    place();
+    place(true);
     if (focus) btns[i].focus();
     onChange(items[i].value);
   };
@@ -414,8 +433,8 @@ export function tabs(items, label, onChange) {
       if (next != null) { e.preventDefault(); select(next, true); }
     });
   });
-  if (typeof ResizeObserver === "function") new ResizeObserver(place).observe(root);
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(place);
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => place()).observe(root);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => place());
   return root;
 }
 
@@ -433,7 +452,7 @@ function renderReviewV2(container, r, ctx = {}) {
   if (ctx.top) main.append(ctx.top);
   // 요약
   main.append(el("section", { class: "card review-card review-card--summary", "aria-label": "요약" },
-    el("div", { class: "list-header" }, el("h3", { class: "list-header__title" }, "요약")),
+    el("div", { class: "list-header" }, el("h2", { class: "list-header__title" }, "요약")),
     r.summary ? el("div", { class: "md", html: mdToHtml(r.summary) }) : el("p", { class: "empty" }, r.hasSummary ? "해당 없음" : "응답에 이 항목이 없어요.")));
   // 발견 사항 — 치명적 / 개선사항 / 사소한 사항 (목록 머리글 로 나누고, 묶음 사이는 구분선 height16)
   // 보는 방식은 등급별(기본) / 파일별. 관점 필터와 "안 고친 것만"은 두 방식에 똑같이 적용된다.
@@ -447,10 +466,10 @@ function renderReviewV2(container, r, ctx = {}) {
   const updateCount = () => {
     const done = checks ? all.filter((x) => isDone(checks.get(x.key))).length : 0;
     const fp = checks ? all.filter((x) => checks.get(x.key) === "fp").length : 0;
-    countEl.textContent = checks && total ? `총 ${total}건 · 처리 ${done}${fp ? `(오탐 ${fp})` : ""}` : `총 ${total}건`;
+    countEl.textContent = checks && total ? `총 ${total}건, 처리 ${done}${fp ? `(오탐 ${fp})` : ""}` : `총 ${total}건`;
   };
   const findings = el("section", { class: "card review-card review-card--findings", "aria-label": "발견 사항" },
-    el("div", { class: "list-header" }, el("h3", { class: "list-header__title" }, "발견 사항"), countEl));
+    el("div", { class: "list-header" }, el("h2", { class: "list-header__title" }, "발견 사항"), countEl));
   if (r.intro) findings.append(el("div", { class: "md", html: mdToHtml(r.intro) }));
   const body = el("div", { class: "findings-body" });
   const applyFilters = () => {
@@ -472,7 +491,7 @@ function renderReviewV2(container, r, ctx = {}) {
       const items = all.filter((x) => x.g === g);
       const grp = el("div", { class: `finding-group finding-group--${g.key}` },
         el("div", { class: "list-header" },
-          el("h4", { class: "list-header__title" }, g.title),
+          el("h3", { class: "list-header__title" }, g.title),
           el("div", { class: "list-header__right" }, el("span", { class: `badge badge--medium badge--weak badge--${g.color}` }, `${items.length}건`))),
         el("div", { class: "list-header__desc" }, g.desc));
       if (items.length) items.forEach((x) => grp.append(findingEl(x.raw, ctxFor)));
@@ -491,7 +510,7 @@ function renderReviewV2(container, r, ctx = {}) {
       const st = entry ? STATUS_LABEL[entry.status] : null;
       const folded = state.folded.has(file);
       const head = el("div", { class: "list-header list-header--toggle", role: "button", tabindex: "0", "aria-expanded": String(!folded) },
-        el("h4", { class: "list-header__title list-header__title--mono" }, file ? (slash >= 0 ? file.slice(slash + 1) : file) : "파일을 특정하지 못한 지적"),
+        el("h3", { class: "list-header__title list-header__title--mono" }, file ? (slash >= 0 ? file.slice(slash + 1) : file) : "파일을 특정하지 못한 지적"),
         el("div", { class: "list-header__right" },
           st ? el("span", { class: `badge badge--small badge--weak badge--${st[1]}` }, st[0]) : (file ? el("span", { class: "badge badge--small badge--weak badge--elephant" }, "변경 안 됨") : null),
           el("span", { class: "badge badge--medium badge--weak badge--elephant" }, `${items.length}건`),
@@ -566,13 +585,13 @@ function renderReviewV2(container, r, ctx = {}) {
   main.append(findings);
   if (r.notes) {
     main.append(el("section", { class: "card review-card review-card--notes", "aria-label": "참고·한계" },
-      el("div", { class: "list-header" }, el("h3", { class: "list-header__title" }, "참고·한계")),
+      el("div", { class: "list-header" }, el("h2", { class: "list-header__title" }, "참고·한계")),
       el("div", { class: "md", html: mdToHtml(r.notes) })));
   }
   // 결론(승인 / 변경 요청)
   const v = r.verdict && VERDICT[r.verdict];
   side.append(el("section", { class: "card review-card review-card--verdict", "aria-label": "결론" },
-    el("div", { class: "list-header" }, el("h3", { class: "list-header__title" }, "결론"),
+    el("div", { class: "list-header" }, el("h2", { class: "list-header__title" }, "결론"),
       v ? el("span", { class: `badge badge--large badge--fill badge--${v.color}` }, v.label) : null),
     r.conclusion ? el("div", { class: "md", html: mdToHtml(r.conclusion) }) : el("p", { class: "empty" }, "응답에 이 항목이 없어요.")));
   container.append(main, side);
@@ -593,7 +612,7 @@ export function renderAnswer(container, answer, ctx = {}) {
     const html = body ? mdToHtml(body) : "";
     const sev = countSeverity(html);
     const wrap = el("section", { class: "card", "aria-label": title },
-      el("div", { class: "list-header" }, el("h3", { class: "list-header__title" }, title), el("div", { class: "list-header__right", html: sevSummary(sev) })),
+      el("div", { class: "list-header" }, el("h2", { class: "list-header__title" }, title), el("div", { class: "list-header__right", html: sevSummary(sev) })),
       body ? el("div", { class: "md", html }) : el("p", { class: "empty" }, present ? "해당 없음" : "응답에 이 항목이 없어요."));
     return wrap;
   };
