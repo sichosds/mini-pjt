@@ -256,6 +256,10 @@ export function initChat({ panel, layout, onExpired }) {
     } else if (r.status === 409) {
       addBot(r.answer || "이전 질문을 아직 처리하고 있어요. 잠시 후 다시 시도해 주세요.", { kind: "notice" });
       input.value = q; autosize();
+    } else if (r.status === 429 && r.reason === "rate") {
+      // 분당 요청 수 제한: 기다리면 풀리므로 잠그지 않고 질문을 돌려놓는다
+      addBot(r.answer || "요청이 너무 잦아요. 잠시 뒤에 다시 보내 주세요.", { kind: "notice" });
+      input.value = q; autosize();
     } else if (r.status === 429) {
       locked = "limit";
       used = max = r.maxTurns || max;

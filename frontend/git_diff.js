@@ -142,15 +142,39 @@ async function mapPool(items, limit, fn) {
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
-/** 원격 주소를 https 형태로 정리한다(.git 접미사 제거, scp 식 ssh 주소 변환). 못 읽으면 "". */
+const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+/** 원격 주소에 서버로 보내면 안 되는 자격 증명(http(s) 의 사용자·토큰, 그 밖의 user:password)이 들어 있는지. */
+export function repoUrlHasCredentials(url) {
+  const m = (url || "").trim().match(/^([a-z][a-z0-9+.-]*):\/\/([^\/?#]*)@/i);
+  if (!m) return false;
+  return /^https?$/i.test(m[1]) || m[2].includes(":");
+}
+
+/**
+ * 원격 주소를 https 형태로 정리한다(.git 접미사 제거, scp 식·ssh·git 주소 변환). 못 읽으면 "".
+ * 주소 안의 사용자 이름·비밀번호·토큰(`https://user:token@host/...`)은 지운다: 서버·화면·복사본으로 나가지 않게 한다.
+ * ssh·git 주소의 포트는 https 와 무관하므로 버린다.
+ */
 export function normalizeRepoUrl(url) {
   if (!url) return "";
   let u = url.trim();
-  const scp = u.match(/^git@([^:]+):(.+)$/);
-  if (scp) u = `https://${scp[1]}/${scp[2]}`;
-  u = u.replace(/^ssh:\/\/git@/, "https://").replace(/^git:\/\//, "https://");
-  u = u.replace(/\/+$/, "").replace(/\.git$/, "");
-  return u;
+  if (!SCHEME.test(u)) {
+    // scp 식 `[user@]host:org/repo`(콜론 앞에 슬래시가 없고, 한 글자 호스트는 Windows 드라이브라 제외)
+    const scp = u.match(/^(?:[^@\/\\]+@)?([^@\/\\:]{2,}):(?!\/\/)(.+)$/);
+    if (!scp) return u.replace(/[\/\\]+$/, "").replace(/\.git$/, ""); // 로컬 경로 원격은 그대로 둔다
+    u = `https://${scp[1]}/${scp[2].replace(/^\/+/, "")}`;
+  }
+  try {
+    const p = new URL(u);
+    const ssh = /^(ssh|git|git\+ssh|ssh\+git):$/i.test(p.protocol);
+    const scheme = /^http:$/i.test(p.protocol) ? "http" : "https";
+    const port = !ssh && p.port ? `:${p.port}` : "";
+    u = `${scheme}://${p.hostname}${port}${p.pathname}`;
+  } catch {
+    u = u.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\/?#]*@/i, "$1"); // 해석하지 못해도 자격 증명 부분은 지운다
+  }
+  return u.replace(/\/+$/, "").replace(/\.git$/, "");
 }
 
 /**
@@ -182,6 +206,7 @@ export async function buildDiff(scan, onProgress = () => {}) {
   let rawUrl = "";
   try { rawUrl = (await git.getConfig({ fs, dir, path: "remote.origin.url" })) || ""; } catch { /* 원격이 없을 수 있다 */ }
   R.repoUrl = normalizeRepoUrl(rawUrl);
+  if (repoUrlHasCredentials(rawUrl)) R.warnings.push("origin 원격 주소에 들어 있던 사용자 이름·토큰은 빼고 보냅니다. 폴더의 .git/config 에 토큰이 평문으로 저장돼 있으니 git 자격 증명 관리자 사용을 검토해 주세요.");
   if (!R.repoUrl) R.warnings.push("origin 원격 주소를 찾지 못했습니다. 서버가 로컬 경로로 읽도록 설정돼 있어야 합니다.");
   R.timingsMs.refs = t();
 

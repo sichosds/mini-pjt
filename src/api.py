@@ -199,7 +199,7 @@ def _rate_limited(request: Request, bucket: str, limit: int) -> Response | None:
     if not wait:
         return None
     log_event("rate_limited", ident, s, path=request.url.path, retry_after_sec=wait)
-    data, _ = limit_body(request.url.path, f"요청이 너무 잦습니다. 약 {wait}초 뒤에 다시 시도해 주세요(접속 IP 당 분당 {limit}건).", 429, reason="limit")
+    data, _ = limit_body(request.url.path, f"요청이 너무 잦습니다. 약 {wait}초 뒤에 다시 시도해 주세요(접속 IP 당 분당 {limit}건).", 429, reason="rate")  # 턴 한도(limit)와 구분한다: 기다리면 풀린다
     return Response(content=data, status_code=429, media_type="application/json; charset=utf-8", headers={"Retry-After": str(wait), "Cache-Control": "no-store"})
 
 

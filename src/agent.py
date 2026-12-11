@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Callable, TypedDict
 
@@ -17,7 +17,7 @@ from langgraph.graph import END, START, StateGraph
 
 from src.code_source.diffs import FileDiff, parse_diff, parse_question
 from src.guards import detect_injection, load_rule_ids, mask_secrets, verify_citations
-from src.core.llm import get_llm, get_llm_gate, get_text
+from src.core.llm import StopRequested, get_llm, get_llm_gate, get_text, stop_middleware
 from src.core.schemas import ParsedRequest, ReviewReport
 from src.core.settings import Settings, get_settings
 from src.tools import make_tools
@@ -148,6 +148,7 @@ class _Run:
         self.deadline = time.monotonic() + settings.review_timeout_sec
         self.rule_ids = load_rule_ids(Path(self.s.knowledge_dir))
         self.secrets = (settings.github_read_token,)
+        self.orphans: list[Future] = []  # 상한·연결 끊김 뒤에도 아직 끝나지 않은 묶음(작업공간은 이것들이 끝난 뒤 지운다)
 
     # ── 공통 ──
     @property
@@ -173,6 +174,10 @@ class _Run:
             return -1.0  # 클라이언트가 연결을 끊었으면 더 진행하지 않는다
         return self.deadline - time.monotonic()
 
+    def stop_reason(self) -> str:
+        """멈춘 이유: 연결 끊김과 시간 상한을 구분해 trace·응답에 남긴다."""
+        return "연결 끊김" if self.cancel is not None and self.cancel.is_set() else "시간 상한"
+
     def cfg(self) -> dict[str, Any]:
         return {"callbacks": [self.trace]}
 
@@ -197,7 +202,7 @@ class _Run:
         injection = detect_injection(parsed.diff)
         self.trace.add(
             "guard_input",
-            state["question"][:200],
+            mask_secrets(state["question"], self.secrets)[0][:200],  # 자르기 전에 가린다(경계에 걸린 토큰 앞부분이 남지 않게)
             f"헤더={'있음' if parsed.has_header else '없음'}, diff {len(parsed.diff)}자, 비밀 값 {hits or '없음'}, 지시문 형태 문구 {len(injection)}건, 경고 {parsed.warnings}",
         )
         out: ReviewState = {"parsed": parsed, "guard_hits": hits, "injection": injection}
@@ -268,7 +273,7 @@ class _Run:
         files = state["files"]
         mine = ", ".join(f.path for f in batch)
         if self.time_left() <= 0:
-            return {"idx": idx, "files": mine, "notes": "", "ok": False, "why": "시간 상한"}
+            return {"idx": idx, "files": mine, "notes": "", "ok": False, "why": self.stop_reason()}
         diff_parts = []
         for f in batch:
             raw = mask_secrets(f.raw, self.secrets)[0]
@@ -285,15 +290,20 @@ class _Run:
             model=self.llm,
             tools=tools,
             system_prompt=REVIEW_SYSTEM,
-            middleware=[ToolCallLimitMiddleware(run_limit=self.s.tool_call_limit, exit_behavior="continue")],
+            middleware=[
+                ToolCallLimitMiddleware(run_limit=self.s.tool_call_limit, exit_behavior="continue"),
+                stop_middleware(lambda: self.time_left() <= 0),  # 상한·연결 끊김이면 다음 모델 호출 전에 멈추고 자리를 반납한다
+            ],
             name="reviewer",
         )
         if not self._enter_llm():
-            return {"idx": idx, "files": mine, "notes": "", "ok": False, "why": "시간 상한"}
+            return {"idx": idx, "files": mine, "notes": "", "ok": False, "why": self.stop_reason()}
         try:
             res = agent.invoke({"messages": [HumanMessage(prompt)]}, config={**self.cfg(), "recursion_limit": 80})
             notes = get_text(res["messages"][-1].content).strip()
             ok, why = True, ""
+        except StopRequested:
+            notes, ok, why = "", False, self.stop_reason()
         except Exception as e:  # noqa: BLE001 - 한 묶음 실패가 전체를 막지 않게 한다
             notes, ok, why = "", False, f"{type(e).__name__}"
         finally:
@@ -315,12 +325,13 @@ class _Run:
                 _, pending = wait(pending, timeout=min(1.0, self.time_left()))
             done = set(futs) - pending
             for f in pending:
-                f.cancel()
+                if not f.cancel():  # 이미 실행 중이면 다음 모델 호출 전에 스스로 멈춘다(stop_middleware). 끝날 때까지 작업공간을 남긴다
+                    self.orphans.append(f)
             for i, f in enumerate(futs):
                 if f in done:
                     results.append(f.result())
                 else:
-                    results.append({"idx": i, "files": ", ".join(x.path for x in batches[i]), "notes": "", "ok": False, "why": "시간 상한"})
+                    results.append({"idx": i, "files": ", ".join(x.path for x in batches[i]), "notes": "", "ok": False, "why": self.stop_reason()})
         finally:
             ex.shutdown(wait=False, cancel_futures=True)
         results.sort(key=lambda r: r["idx"])
@@ -380,8 +391,9 @@ class _Run:
         if state.get("timed_out"):
             sec = self.s.review_timeout_sec
             limit = f"{sec // 60}분" if sec >= 60 else f"{sec}초"
+            why = "연결이 끊겨" if self.stop_reason() == "연결 끊김" else f"시간 상한({limit})을 넘겨"
             parts.append(
-                f"⏱ 시간 상한({limit})을 넘겨 리뷰를 중단했습니다. 어디까지 봤는지: {state.get('progress', '시작 전')}. "
+                f"⏱ {why} 리뷰를 중단했습니다. 어디까지 봤는지: {state.get('progress', '시작 전')}. "
                 "아래는 그때까지 확인한 내용이며, 나머지는 검토하지 못했습니다."
             )
         if report is not None:
@@ -443,6 +455,20 @@ class _Run:
         return g.compile()
 
 
+def cleanup_after(workspace: Workspace, running: list[Future]) -> None:
+    """작업공간을 지운다. 아직 도는 작업(상한·연결 끊김 뒤 멈추는 중)이 있으면 그것들이 끝난 뒤 백그라운드에서 지운다."""
+    alive = [f for f in running if not f.done()]
+    if not alive:
+        workspace.cleanup()
+        return
+
+    def later() -> None:
+        wait(alive)
+        workspace.cleanup()
+
+    threading.Thread(target=later, name="workspace-cleanup", daemon=True).start()
+
+
 def run_review(
     question: str,
     *,
@@ -474,7 +500,7 @@ def run_review(
         answer = f"리뷰 중 내부 오류({type(e).__name__})가 발생해 중단했습니다. 잠시 후 다시 시도해 주세요. 원인을 추측해 리뷰하지 않았습니다."
     finally:
         if run.workspace:
-            run.workspace.cleanup()
+            cleanup_after(run.workspace, run.orphans)
         if progress is not None:
             progress.finish(ok=not answer.startswith("리뷰 중 내부 오류"))
     answer = mask_secrets(answer, [s.github_read_token])[0]

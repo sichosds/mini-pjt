@@ -103,6 +103,7 @@ class RateLimiter:
     """키(접속 IP)별 최근 60초 요청 수를 센다. 메모리에만 두며 오래된 키는 정리한다."""
 
     WINDOW_SEC = 60.0
+    MAX_KEYS = 5000
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
@@ -115,9 +116,11 @@ class RateLimiter:
             return 0
         now = self._clock()
         with self._lock:
-            if len(self._hits) > 5000:  # 오래 안 온 키를 정리해 메모리를 묶는다
+            if (bucket, key) not in self._hits and len(self._hits) >= self.MAX_KEYS:  # 새 키가 들 자리가 없으면 오래 안 온 키를 정리한다
                 for k in [k for k, q in self._hits.items() if not q or now - q[-1] > self.WINDOW_SEC]:
                     del self._hits[k]
+                while len(self._hits) >= self.MAX_KEYS:  # 1분 안에 키가 계속 새로 생겨도 상한을 넘지 않게 가장 오래된 키부터 버린다
+                    del self._hits[min(self._hits, key=lambda k: self._hits[k][-1] if self._hits[k] else 0.0)]
             q = self._hits.setdefault((bucket, key), deque())
             while q and now - q[0] >= self.WINDOW_SEC:
                 q.popleft()

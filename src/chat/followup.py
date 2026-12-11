@@ -14,14 +14,16 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any
 
+STOP_GRACE_SEC = 30.0  # 상한·연결 끊김 뒤 작업 스레드가 스스로 멈추기를 기다리는 최대 시간(그 사이 같은 리뷰의 다음 질문이 겹치지 않게)
+
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
 
-from src.agent import _UnavailableRetriever  # 검색기를 못 만들 때의 대역(리뷰와 같은 방식으로 대응한다)
+from src.agent import _UnavailableRetriever, cleanup_after  # 검색기를 못 만들 때의 대역(리뷰와 같은 방식으로 대응한다)
 from src.chat.chat_guards import make_prompt_checker, neutralize_untrusted, sanitize_output, scan_chat_input, strip_instructions
 from src.code_source.diffs import parse_diff, parse_question
 from src.guards import check_text_citations, load_rule_ids, mask_secrets
-from src.core.llm import get_llm, get_llm_gate, get_text
+from src.core.llm import StopRequested, get_llm, get_llm_gate, get_text, stop_middleware
 from src.core.schemas import ScopeVerdict
 from src.core.settings import Settings, get_settings
 from src.tools import make_tools
@@ -246,7 +248,10 @@ def run_followup(
             model=model,
             tools=make_tools(ws.root, retriever, trace, extra_secrets=secrets, sanitize=True),  # L3·L4: 도구 출력 정리
             system_prompt=system,
-            middleware=[ToolCallLimitMiddleware(run_limit=s.followup_tool_limit, exit_behavior="continue")],
+            middleware=[
+                ToolCallLimitMiddleware(run_limit=s.followup_tool_limit, exit_behavior="continue"),
+                stop_middleware(lambda: left() <= 0),  # 상한·연결 끊김이면 다음 모델 호출 전에 멈추고 자리를 반납한다
+            ],
             name="followup",
         )
 
@@ -256,6 +261,8 @@ def run_followup(
             try:
                 res = agent.invoke({"messages": messages}, config={"callbacks": [trace], "recursion_limit": 60})
                 return get_text(res["messages"][-1].content).strip()
+            except StopRequested:
+                return ""
             finally:
                 get_llm_gate(s).release()
 
@@ -266,7 +273,15 @@ def run_followup(
             while pending and left() > 0:  # 1초 단위로 깨어나 상한·연결 끊김을 확인한다
                 _, pending = wait(pending, timeout=min(1.0, left()))
             if pending:
-                trace.add("followup", q[:200], "시간 상한 또는 연결 끊김으로 중단")
+                # 작업 스레드는 다음 모델 호출 전에 스스로 멈춘다. 잠시 기다려 같은 리뷰의 다음 질문과 겹치지 않게 하고,
+                # 그래도 남으면 작업공간은 그 스레드가 끝난 뒤 지운다
+                wait(pending, timeout=STOP_GRACE_SEC)
+                running = [f for f in pending if not f.done()]
+                if running:
+                    orphan_ws, ws = ws, None
+                    cleanup_after(orphan_ws, running)
+                why = "연결 끊김" if cancel is not None and cancel.is_set() else "시간 상한"
+                trace.add("followup", mask_secrets(q, secrets)[0][:200], f"{why}으로 중단")
                 return _result(TIMEOUT.format(limit=f"{s.followup_timeout_sec // 60}분"), trace)
             answer = fut.result()
         finally:

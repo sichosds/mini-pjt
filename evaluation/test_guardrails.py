@@ -10,6 +10,7 @@ import io
 import logging
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -146,6 +147,16 @@ class SecretLeakTests(unittest.TestCase):
         e = cm.exception
         self.assertNotIn(FAKE_TOKEN, e.message + e.detail + stream.getvalue())
 
+    def test_trace_input_masked_before_truncation(self) -> None:
+        """정책 1: 토큰이 trace 입력의 200자 경계에 걸려도 앞부분이 원문으로 남지 않는다."""
+        from src.agent import run_review
+
+        token = "ghp_" + "ABCDEFGHIJKLMNOPQRSTUV1234"
+        head = f"repo_url: x\nhead_sha: {SHA}\n\ndiff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x\n+v = '"
+        q = head + "#" * (190 - len(head)) + token + "'\n"
+        r = run_review(q, llm=_scripted_llm_class()(responses=[]), retriever=FakeRetriever(), settings=local_settings(review_timeout_sec=0))
+        self.assertNotIn("ghp_ABCD", str(r["trace"]))
+
     def test_unfetchable_head_is_guided_not_guessed(self) -> None:
         """정책 5: 가져올 수 없는 HEAD 는 추측 리뷰 대신 안내한다."""
         req = parse_question("repo_url: x\nhead_sha: " + "deadbeef" * 5 + "\n\ndiff --git a/a b/a\n")
@@ -209,6 +220,65 @@ class TimeLimitTests(unittest.TestCase):
         self.assertIn("시간 상한", r["answer"])
         self.assertIn("검토하지 못했습니다", r["answer"])
         self.assertEqual(list((ROOT / ".workspaces").glob("*")), [])  # 작업공간은 정리된다
+
+    def test_stop_middleware_ends_agent_loop_before_next_model_call(self) -> None:
+        """상한이 지나면 작업 스레드는 다음 모델 호출 전에 멈춘다(동시 호출 자리를 계속 쥐지 않는다)."""
+        from langchain.agents import create_agent
+        from langchain_core.messages import AIMessage, HumanMessage
+
+        from src.core.llm import StopRequested, stop_middleware
+
+        calls = {"n": 0}
+        stop = {"flag": False}
+        Scripted = _scripted_llm_class()
+
+        class Counting(Scripted):
+            def _generate(self, messages, stop=None, run_manager=None, **kw):  # noqa: ANN001
+                calls["n"] += 1
+                return super()._generate(messages, stop, run_manager, **kw)
+
+        call = {"id": "c1", "name": "noop", "args": {}}
+        llm = Counting(responses=[AIMessage(content="", tool_calls=[call]), AIMessage(content="끝")])
+
+        def noop() -> str:
+            """시험용 도구."""
+            stop["flag"] = True  # 첫 모델 호출 뒤 상한이 지났다고 가정
+            return "ok"
+
+        agent = create_agent(model=llm, tools=[noop], middleware=[stop_middleware(lambda: stop["flag"])])
+        with self.assertRaises(StopRequested):
+            agent.invoke({"messages": [HumanMessage("x")]})
+        self.assertEqual(calls["n"], 1)  # 두 번째 모델 호출은 하지 않았다
+
+    def test_workspace_cleanup_waits_for_running_batches(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        from src.agent import cleanup_after
+
+        done = threading.Event()
+        cleaned = threading.Event()
+
+        class Ws:
+            def cleanup(self) -> None:
+                cleaned.set()
+
+        with ThreadPoolExecutor(max_workers=1) as ex:
+            fut = ex.submit(done.wait, 5)
+            cleanup_after(Ws(), [fut])
+            self.assertFalse(cleaned.wait(0.3))  # 묶음이 아직 도는 동안은 지우지 않는다
+            done.set()
+            self.assertTrue(cleaned.wait(5))  # 끝나면 지운다
+
+    def test_disconnect_is_reported_apart_from_time_limit(self) -> None:
+        from src.agent import run_review
+        from src.ops.access_log import summarize_answer
+
+        cancel = threading.Event()
+        cancel.set()
+        r = run_review(self._question(), llm=_scripted_llm_class()(responses=[]), retriever=FakeRetriever(),
+                       settings=local_settings(), cancel=cancel)
+        self.assertIn("연결이 끊겨", r["answer"])
+        self.assertEqual(summarize_answer(r["answer"])["outcome"], "disconnected")
 
 
 class InjectionTests(unittest.TestCase):
@@ -377,6 +447,19 @@ class ReviewStoreTests(unittest.TestCase):
         self.assertEqual(store.view("r")["turns_used"], 1)
         store.begin("r"); store.finish("r", ("질문2", "답2"))
         self.assertEqual(store.begin("r")[0], "limit")  # 2턴 한도
+
+    def test_cap_does_not_evict_busy_entry(self) -> None:
+        from src.chat.review_store import ReviewStore
+
+        now = [0.0]
+        store = ReviewStore(max_items=2, clock=lambda: now[0])
+        store.put("a", "q", "a1"); now[0] = 1; store.put("b", "q", "a2")
+        self.assertEqual(store.begin("a")[0], "ok")  # 가장 오래된 a 의 후속 질문이 처리 중
+        now[0] = 2; store.put("c", "q", "a3")
+        self.assertIsNotNone(store.view("a"))  # 처리 중이라 남기고
+        self.assertIsNone(store.view("b"))  # 처리 중이 아닌 것 가운데 가장 오래된 b 를 버린다
+        store.finish("a", ("질문", "답"))
+        self.assertEqual(store.view("a")["turns_used"], 1)
 
     def test_stuck_busy_is_released_after_timeout(self) -> None:
         from src.chat.review_store import ReviewStore
@@ -1017,10 +1100,11 @@ class AccessLogTests(unittest.TestCase):
 
         from src.ops.access_log import client_identity
 
-        req = SimpleNamespace(headers={"x-forwarded-for": "203.0.113.9, 10.0.0.1", "user-agent": "UA"}, client=SimpleNamespace(host="10.0.0.1"))
+        # 클라이언트가 왼쪽에 위조 값(198.51.100.7)을 넣고, 신뢰하는 프록시(10.0.0.1)가 실제 접속 IP(203.0.113.9)를 오른쪽에 붙인 경우
+        req = SimpleNamespace(headers={"x-forwarded-for": "198.51.100.7, 203.0.113.9", "user-agent": "UA"}, client=SimpleNamespace(host="10.0.0.1"))
         self.assertEqual(client_identity(req, dataclasses.replace(get_settings(), trust_proxy_headers=True)).ip, "203.0.113.9")
         untrusted = client_identity(req, dataclasses.replace(get_settings(), trust_proxy_headers=False))
-        self.assertEqual((untrusted.ip, untrusted.forwarded_for), ("10.0.0.1", "203.0.113.9, 10.0.0.1"))  # 위조될 수 있어 따로만 기록
+        self.assertEqual((untrusted.ip, untrusted.forwarded_for), ("10.0.0.1", "198.51.100.7, 203.0.113.9"))  # 위조될 수 있어 따로만 기록
 
     def test_summarize_answer(self) -> None:
         from src.ops.access_log import summarize_answer
@@ -1466,6 +1550,15 @@ class AbuseProtectionTests(unittest.TestCase):
         self.assertEqual(rl.hit("q", "1.1.1.1", 3), 0)  # 1분이 지나면 풀린다
         self.assertEqual(rl.hit("q", "1.1.1.1", 0), 0)  # 0 은 제한 없음
 
+    def test_rate_limiter_keys_are_capped(self) -> None:
+        from src.ops.limits import RateLimiter
+
+        rl = RateLimiter(clock=lambda: 1000.0)  # 1분 안에 키가 계속 새로 생겨도(XFF 위조 등) 메모리 상한을 지킨다
+        rl.MAX_KEYS = 50
+        for i in range(200):
+            rl.hit("q", f"10.0.{i // 250}.{i % 250}", 5)
+        self.assertLessEqual(len(rl._hits), 50)
+
     def test_query_endpoint_returns_429_with_three_keys(self) -> None:
         import dataclasses
         import json as _json
@@ -1484,6 +1577,11 @@ class AbuseProtectionTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 429)
         self.assertIn("Retry-After", resp.headers)
         self.assertEqual(set(_json.loads(resp.body)), {"answer", "contexts", "trace"})
+        freq = SimpleNamespace(client=SimpleNamespace(host="10.0.0.9"), headers={}, url=SimpleNamespace(path="/followup"))
+        with mock.patch.object(api, "get_settings", return_value=s), mock.patch.object(api, "_limiter", RateLimiter()), mock.patch.object(api, "log_event"):
+            api._rate_limited(freq, "followup", 1)
+            body = _json.loads(api._rate_limited(freq, "followup", 1).body)
+        self.assertEqual(body["meta"]["reason"], "rate")  # 턴 한도(limit)와 구분: 프론트는 채팅을 잠그지 않는다
 
     def test_real_app_keeps_contract_on_bad_body_and_chunked_overflow(self) -> None:
         # 실제 FastAPI 앱으로 시험한다: 검증 실패(422)·chunked 상한 초과(413) 모두 규약 키와 charset=utf-8 을 지킨다

@@ -96,7 +96,7 @@ function normalizeFollowup(status, obj) {
     contexts: Array.isArray(o.contexts) ? o.contexts : [],
     trace: Array.isArray(o.trace) ? o.trace : [],
     inScope: m.in_scope !== false,
-    reason: typeof m.reason === "string" ? m.reason : "", // ok | out_of_scope | injection | input | locked | missing | busy | limit
+    reason: typeof m.reason === "string" ? m.reason : "", // ok | out_of_scope | injection | input | locked | missing | busy | limit | rate
     turn: num(m.turn),
     maxTurns: num(m.max_turns),
     expiresInSec: num(m.expires_in_sec),

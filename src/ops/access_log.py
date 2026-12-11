@@ -44,14 +44,17 @@ def now_iso() -> str:
 
 
 def client_identity(request: Any, settings: Settings | None = None, mail: str = "", name: str = "") -> Identity:
-    """요청에서 접속자 정보를 뽑는다. 프록시 뒤에서만 `X-Forwarded-For`(`TRUST_PROXY_HEADERS=true`)를 믿는다."""
+    """요청에서 접속자 정보를 뽑는다. 프록시 뒤에서만 `X-Forwarded-For`(`TRUST_PROXY_HEADERS=true`)를 믿는다.
+
+    믿을 때도 가장 오른쪽 값(신뢰하는 프록시 한 단이 붙인 접속 IP)만 쓴다. 왼쪽 값은 클라이언트가 마음대로 넣을 수 있다.
+    """
     s = settings or get_settings()
     headers = getattr(request, "headers", {}) or {}
     peer = getattr(getattr(request, "client", None), "host", "") or ""
     forwarded = (headers.get("x-forwarded-for") or "").strip()
     ip = peer
     if s.trust_proxy_headers and forwarded:
-        ip = forwarded.split(",")[0].strip() or peer
+        ip = forwarded.split(",")[-1].strip() or peer
     return Identity(ip=ip, user_agent=(headers.get("user-agent") or "")[:200], mail=mail, name=name,
                     forwarded_for=forwarded[:200] if not s.trust_proxy_headers else "")
 
@@ -102,7 +105,9 @@ def log_event(event: str, identity: Identity | None = None, settings: Settings |
 def summarize_answer(answer: str) -> dict[str, Any]:
     """리뷰 answer 에서 로그에 남길 결과 요약(결과 종류·결론·등급별 건수)을 뽑는다."""
     text = answer or ""
-    if text.startswith("⏱"):
+    if text.startswith("⏱ 연결이 끊겨"):
+        outcome = "disconnected"
+    elif text.startswith("⏱"):
         outcome = "timeout"
     elif text.startswith("서버 내부 오류"):
         outcome = "error"

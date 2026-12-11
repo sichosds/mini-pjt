@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import threading
-from typing import Any
+from typing import Any, Callable
 
 from src.core.settings import Settings, get_settings
 
@@ -18,6 +18,27 @@ def get_llm_gate(settings: Settings | None = None) -> threading.BoundedSemaphore
         if _gate is None:
             _gate = threading.BoundedSemaphore(max(1, (settings or get_settings()).llm_concurrency))
         return _gate
+
+
+class StopRequested(Exception):
+    """시간 상한·연결 끊김으로 에이전트 루프를 멈춘다(`stop_middleware`)."""
+
+
+def stop_middleware(should_stop: Callable[[], bool]) -> Any:
+    """모델을 부르기 직전마다 `should_stop()` 을 확인해 참이면 `StopRequested` 로 에이전트 루프를 끝내는 미들웨어.
+
+    기다리는 쪽이 상한·연결 끊김으로 먼저 돌아가도 작업 스레드가 계속 모델을 부르며 동시 호출 자리를 쥐고 있지 않게 한다.
+    이미 시작된 모델 호출 한 번은 중간에 끊지 못한다.
+    """
+    from langchain.agents.middleware import AgentMiddleware
+
+    class StopWhen(AgentMiddleware):
+        def before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+            if should_stop():
+                raise StopRequested
+            return None
+
+    return StopWhen()
 
 
 def get_text(content: Any) -> str:

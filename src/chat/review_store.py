@@ -51,8 +51,13 @@ class ReviewStore:
             del self._items[rid]
 
     def _make_room(self) -> None:
-        while len(self._items) >= self._max:  # 가장 오래 전에 만든 것부터 버린다
-            del self._items[min(self._items, key=lambda r: self._items[r].created_at)]
+        # 처리 중이 아닌 것 가운데 가장 오래 전에 만든 것부터 버린다. 모두 처리 중이면 잠시 상한을 넘기는 것을 허용한다
+        now = self._clock()
+        while len(self._items) >= self._max:
+            idle = [r for r, e in self._items.items() if not (e.busy and now - e.busy_at <= self._busy_timeout)]
+            if not idle:
+                return
+            del self._items[min(idle, key=lambda r: self._items[r].created_at)]
 
     def put(self, rid: str, question: str, answer: str, secrets: Iterable[str] = ()) -> None:
         """리뷰를 보관한다. 같은 id 는 덮어쓰고 대화는 새로 시작한다. 저장 전에 비밀 값을 가린다(정책 1·6)."""
